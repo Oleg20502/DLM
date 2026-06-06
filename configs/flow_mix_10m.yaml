@@ -1,0 +1,47 @@
+data:
+  data_path: data/datasets/fineweb10B_sp1024
+  tokenizer_path: data/tokenizers/fineweb_1024_bpe.model
+  vocab_size: 1024
+  seq_len: 1024
+  train_shards: 80
+tae:
+  variant: mlp
+  latent_dim: 256
+  hidden_dim: 768
+  num_layers: 3
+  checkpoint_path: runs/tae_mlp_sp1024/tae.pt
+flow_model:
+  variant: target_mixing
+  latent_dim: 256
+  model_dim: 224
+  num_layers: 8
+  num_heads: 8
+  mlp_mult: 4
+  time_dim: 224
+loss:
+  parameterization: velocity
+  reconstruction_weight: 0.0
+  latent_ce_weight: 0.1
+  end_to_end: false
+  stopgrad_noised_latent: true
+train:
+  run_dir: runs/flow_mix_10m
+  iterations: 20000
+  train_batch_tokens: 524288
+  val_batch_tokens: 524288
+  learning_rate: 0.0006
+  weight_decay: 0.01
+  warmup_steps: 200
+  grad_accum_steps: 1
+  log_every: 100
+  val_every: 1000
+  save_every: 1000
+  precision: bf16
+  compile: true
+  seed: 1337
+inference:
+  ode_method: midpoint
+  ode_steps: 32
+  temperature: 1.0
+  max_new_tokens: 64
+  seed: 1337

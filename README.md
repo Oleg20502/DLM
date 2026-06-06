@@ -1,0 +1,69 @@
+# Diffusion LoopLM
+
+Latent flow-matching language model experiments based on `Diffusion_LoopLM.pdf`.
+The project uses the same cached FineWeb SP-1024 data layout as OpenAI
+Parameter Golf, but does not include an autoregressive trainer.
+
+## Setup
+
+```powershell
+conda activate torch
+pip install -r requirements.txt
+pip install -e .
+```
+
+The local Windows machine does not have CUDA, so use it for unit tests and tiny CPU
+smoke runs. Full training is intended for a CUDA node, for example 8xH100 with
+`torchrun`.
+
+## Data
+
+Download the Parameter Golf SP-1024 cached FineWeb export:
+
+```powershell
+python -m dlm.download_data --variant sp1024 --train-shards 1
+```
+
+This creates:
+
+- `data/datasets/fineweb10B_sp1024/`
+- `data/tokenizers/fineweb_1024_bpe.model`
+
+For remote GPU training, omit `--train-shards 1` or request more shards.
+
+## Train A Token Autoencoder
+
+```powershell
+python -m dlm.train_tae --config configs/tae_linear_sp1024.yaml
+```
+
+## Train A Flow Model
+
+```powershell
+python -m dlm.train_flow --config configs/flow_mix_10m.yaml
+```
+
+Available flow configs include target mixing, decoder-decoder, the PDF-style
+two-stream shared-K/V block, and `two_stream_independent`, a larger two-stream
+variant with separate attention projections per stream.
+
+On a CUDA node:
+
+```bash
+torchrun --standalone --nproc_per_node=8 -m dlm.train_flow --config configs/flow_mix_10m.yaml
+```
+
+## CPU Smoke Tests
+
+```powershell
+conda run -n torch pytest
+conda run -n torch python -m dlm.train_tae --config configs/smoke_tae_cpu.yaml
+conda run -n torch python -m dlm.train_flow --config configs/smoke_flow_cpu.yaml
+```
+
+## Notes
+
+- Flow training defaults to a frozen, separately pretrained token autoencoder.
+- CE/BPB is a teacher-forced proxy from decoded denoised latents, not an official
+  autoregressive Parameter Golf score.
+- `sentencepiece` is required for real tokenizer/BPB runs.

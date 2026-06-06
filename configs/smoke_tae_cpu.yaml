@@ -1,0 +1,27 @@
+data:
+  data_path: ""
+  tokenizer_path: ""
+  vocab_size: 32
+  seq_len: 16
+  synthetic_tokens: true
+tae:
+  variant: mlp
+  latent_dim: 16
+  hidden_dim: 32
+  num_layers: 2
+  checkpoint_path: runs/smoke_tae_cpu/tae.pt
+train:
+  run_dir: runs/smoke_tae_cpu
+  iterations: 3
+  train_batch_tokens: 64
+  val_batch_tokens: 64
+  learning_rate: 0.001
+  weight_decay: 0.0
+  warmup_steps: 0
+  grad_accum_steps: 1
+  log_every: 1
+  val_every: 1
+  save_every: 3
+  precision: fp32
+  compile: false
+  seed: 123

@@ -1,0 +1,103 @@
+from __future__ import annotations
+
+import argparse
+import time
+from pathlib import Path
+
+import torch
+
+from dlm.config import add_config_arg, load_config
+from dlm.data import build_loader
+from dlm.modules import count_parameters
+from dlm.tae import build_tae
+from dlm.tokenizer import ce_to_bpb, cross_entropy_and_accuracy
+from dlm.train_common import (
+    JsonlLogger,
+    autocast_context,
+    build_bpb_luts,
+    maybe_compile,
+    maybe_wrap_ddp,
+    optimizer_for,
+    set_lr,
+    setup_runtime,
+    sync_scalar,
+    teardown_runtime,
+)
+
+
+def evaluate(model, loader, cfg, device, luts, distributed):
+    model.eval()
+    with torch.inference_mode():
+        x, _ = loader.next_batch(cfg.train.val_batch_tokens, cfg.data.seq_len, 1)
+        with autocast_context(device, cfg.train.precision):
+            logits = model(x)
+            loss, acc = cross_entropy_and_accuracy(logits, x)
+        loss = sync_scalar(loss.detach(), distributed)
+        acc = sync_scalar(acc.detach(), distributed)
+        bpb = ce_to_bpb(loss, x, x, luts)
+    model.train()
+    return {"val_tae_ce": float(loss.item()), "val_tae_acc": float(acc.item()), "val_tae_bpb": bpb}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    add_config_arg(parser)
+    args = parser.parse_args()
+    cfg = load_config(args.config)
+    device, distributed, rank, world_size, local_rank = setup_runtime(cfg)
+    logger = JsonlLogger(cfg.train.run_dir, rank)
+    logger.write_config(cfg)
+
+    try:
+        base_model = build_tae(cfg.tae, cfg.data.vocab_size).to(device)
+        model = maybe_compile(base_model, cfg.train.compile, device)
+        model = maybe_wrap_ddp(model, distributed, device, local_rank)
+        optimizer = optimizer_for(base_model, cfg.train.learning_rate, cfg.train.weight_decay)
+        train_loader = build_loader(cfg.data, split="train", rank=rank, world_size=world_size, device=device, seed=cfg.train.seed)
+        val_loader = build_loader(cfg.data, split="val", rank=rank, world_size=world_size, device=device, seed=cfg.train.seed)
+        luts = build_bpb_luts(cfg, device)
+
+        logger.log(
+            {
+                "event": "start_tae",
+                "params": count_parameters(base_model),
+                "trainable_params": count_parameters(base_model, trainable_only=True),
+                "world_size": world_size,
+                "device": str(device),
+            }
+        )
+        start = time.perf_counter()
+        for step in range(cfg.train.iterations):
+            optimizer.zero_grad(set_to_none=True)
+            total_loss = torch.zeros((), device=device)
+            for micro in range(cfg.train.grad_accum_steps):
+                if distributed:
+                    model.require_backward_grad_sync = micro == cfg.train.grad_accum_steps - 1
+                x, _ = train_loader.next_batch(cfg.train.train_batch_tokens, cfg.data.seq_len, cfg.train.grad_accum_steps)
+                with autocast_context(device, cfg.train.precision):
+                    logits = model(x)
+                    loss, _ = cross_entropy_and_accuracy(logits, x)
+                    loss = loss / cfg.train.grad_accum_steps
+                loss.backward()
+                total_loss = total_loss + loss.detach()
+            lr = set_lr(optimizer, cfg.train.learning_rate, step, cfg.train.iterations, cfg.train.warmup_steps)
+            optimizer.step()
+            if step % cfg.train.log_every == 0 or step == cfg.train.iterations - 1:
+                synced = sync_scalar(total_loss.detach(), distributed)
+                logger.log({"event": "train", "step": step, "loss": float(synced.item()), "lr": lr})
+            if cfg.train.val_every > 0 and (step % cfg.train.val_every == 0 or step == cfg.train.iterations - 1):
+                metrics = evaluate(model, val_loader, cfg, device, luts, distributed)
+                metrics.update({"event": "val", "step": step})
+                logger.log(metrics)
+            if rank == 0 and cfg.train.save_every > 0 and (step % cfg.train.save_every == 0 or step == cfg.train.iterations - 1):
+                ckpt = Path(cfg.tae.checkpoint_path)
+                ckpt.parent.mkdir(parents=True, exist_ok=True)
+                torch.save({"model": base_model.state_dict(), "config": cfg.tae.__dict__, "step": step}, ckpt)
+        elapsed = time.perf_counter() - start
+        logger.log({"event": "done_tae", "elapsed_seconds": round(elapsed, 3)})
+    finally:
+        teardown_runtime(distributed)
+
+
+if __name__ == "__main__":
+    main()

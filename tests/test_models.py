@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+import torch
+
+from dlm.config import FlowModelConfig, TAEConfig
+from dlm.losses import flow_targets, prediction_to_x0, sample_flow_batch
+from dlm.modules import count_parameters
+from dlm.tae import build_tae
+from dlm.velocity import build_velocity_model
+
+
+def test_tae_variants_reconstruct_and_backprop():
+    ids = torch.randint(0, 32, (2, 8))
+    configs = [
+        TAEConfig(variant="linear", latent_dim=16),
+        TAEConfig(variant="mlp", latent_dim=16, hidden_dim=32, num_layers=2),
+        TAEConfig(variant="causal_transformer", latent_dim=16, hidden_dim=32, num_layers=1, num_heads=4, mlp_mult=2),
+    ]
+    for cfg in configs:
+        model = build_tae(cfg, vocab_size=32)
+        latents = model.encode(ids)
+        logits = model.decode(latents)
+        assert latents.shape == (2, 8, 16)
+        assert logits.shape == (2, 8, 32)
+        loss, metrics = model.reconstruction_loss(ids)
+        loss.backward()
+        assert torch.isfinite(loss)
+        assert "tae_acc" in metrics
+
+
+def test_velocity_variants_shape_and_backward():
+    x_t = torch.randn(2, 8, 16)
+    context = torch.randn(2, 8, 16)
+    t = torch.rand(2, 8)
+    variants = ["target_mixing", "decoder_decoder", "two_stream", "two_stream_independent"]
+    for variant in variants:
+        cfg = FlowModelConfig(
+            variant=variant,
+            latent_dim=16,
+            model_dim=32,
+            num_layers=2,
+            encoder_layers=1,
+            generator_layers=1,
+            num_heads=4,
+            mlp_mult=2,
+            time_dim=32,
+        )
+        model = build_velocity_model(cfg)
+        out = model(x_t, context, t)
+        assert out.shape == x_t.shape
+        out.square().mean().backward()
+
+
+def test_velocity_models_do_not_see_current_or_future_clean_latents():
+    torch.manual_seed(0)
+    x_t = torch.randn(1, 6, 16)
+    context = torch.randn(1, 6, 16)
+    t = torch.rand(1, 6)
+    pos = 3
+    for variant in ["target_mixing", "decoder_decoder", "two_stream", "two_stream_independent"]:
+        cfg = FlowModelConfig(
+            variant=variant,
+            latent_dim=16,
+            model_dim=32,
+            num_layers=2,
+            encoder_layers=1,
+            generator_layers=1,
+            num_heads=4,
+            mlp_mult=2,
+            time_dim=32,
+        )
+        model = build_velocity_model(cfg).eval()
+        with torch.no_grad():
+            base = model(x_t, context, t)[:, pos, :]
+            changed = context.clone()
+            changed[:, pos:, :] = torch.randn_like(changed[:, pos:, :]) * 100
+            after = model(x_t, changed, t)[:, pos, :]
+        assert torch.allclose(base, after, atol=1e-5, rtol=1e-5), variant
+
+
+def test_paper_two_stream_uses_fewer_parameters_than_independent_variant():
+    shared_cfg = FlowModelConfig(
+        variant="two_stream",
+        latent_dim=16,
+        model_dim=32,
+        num_layers=2,
+        num_heads=4,
+        mlp_mult=2,
+        time_dim=32,
+    )
+    independent_cfg = FlowModelConfig(
+        variant="two_stream_independent",
+        latent_dim=16,
+        model_dim=32,
+        num_layers=2,
+        num_heads=4,
+        mlp_mult=2,
+        time_dim=32,
+    )
+    shared = build_velocity_model(shared_cfg)
+    independent = build_velocity_model(independent_cfg)
+    assert count_parameters(shared) < count_parameters(independent)
+
+
+def test_flow_target_parameterizations_roundtrip():
+    x = torch.randn(2, 4, 8)
+    eps = torch.randn_like(x)
+    t = torch.rand(2, 4).clamp_min(0.1)
+    x_t = t.unsqueeze(-1) * x + (1 - t).unsqueeze(-1) * eps
+    for parameterization in ["velocity", "x0", "noise"]:
+        pred = flow_targets(x, eps, parameterization)
+        x0 = prediction_to_x0(pred, x_t, t, parameterization)
+        assert torch.allclose(x0, x, atol=1e-5, rtol=1e-5)
+
+
+def test_sample_flow_batch_shapes():
+    from dlm.config import LossConfig
+
+    x = torch.randn(2, 4, 8)
+    x_t, t, eps, target = sample_flow_batch(x, LossConfig(parameterization="velocity"))
+    assert x_t.shape == x.shape
+    assert t.shape == x.shape[:2]
+    assert eps.shape == x.shape
+    assert target.shape == x.shape

@@ -1,0 +1,142 @@
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass, field, fields, is_dataclass
+from pathlib import Path
+from typing import Any, TypeVar, get_args, get_origin, get_type_hints
+
+import yaml
+
+
+@dataclass
+class DataConfig:
+    data_path: str = "data/datasets/fineweb10B_sp1024"
+    tokenizer_path: str = "data/tokenizers/fineweb_1024_bpe.model"
+    vocab_size: int = 1024
+    seq_len: int = 1024
+    train_shards: int = 80
+    synthetic_tokens: bool = False
+
+
+@dataclass
+class TAEConfig:
+    variant: str = "linear"
+    latent_dim: int = 256
+    hidden_dim: int = 512
+    num_layers: int = 2
+    num_heads: int = 8
+    mlp_mult: int = 4
+    checkpoint_path: str = "runs/tae/tae.pt"
+
+
+@dataclass
+class FlowModelConfig:
+    variant: str = "target_mixing"
+    latent_dim: int = 256
+    model_dim: int = 512
+    num_layers: int = 8
+    encoder_layers: int | None = None
+    generator_layers: int | None = None
+    num_heads: int = 8
+    mlp_mult: int = 4
+    time_dim: int = 512
+
+
+@dataclass
+class LossConfig:
+    parameterization: str = "velocity"
+    reconstruction_weight: float = 0.0
+    latent_ce_weight: float = 0.0
+    end_to_end: bool = False
+    stopgrad_noised_latent: bool = True
+
+
+@dataclass
+class TrainConfig:
+    run_dir: str = "runs/default"
+    iterations: int = 1000
+    train_batch_tokens: int = 65536
+    val_batch_tokens: int = 65536
+    learning_rate: float = 6e-4
+    weight_decay: float = 0.01
+    warmup_steps: int = 100
+    grad_accum_steps: int = 1
+    log_every: int = 100
+    val_every: int = 1000
+    save_every: int = 1000
+    precision: str = "bf16"
+    compile: bool = False
+    seed: int = 1337
+    max_wallclock_seconds: float = 0.0
+
+
+@dataclass
+class InferenceConfig:
+    ode_method: str = "midpoint"
+    ode_steps: int = 32
+    temperature: float = 1.0
+    max_new_tokens: int = 64
+    seed: int = 1337
+
+
+@dataclass
+class ExperimentConfig:
+    data: DataConfig = field(default_factory=DataConfig)
+    tae: TAEConfig = field(default_factory=TAEConfig)
+    flow_model: FlowModelConfig = field(default_factory=FlowModelConfig)
+    loss: LossConfig = field(default_factory=LossConfig)
+    train: TrainConfig = field(default_factory=TrainConfig)
+    inference: InferenceConfig = field(default_factory=InferenceConfig)
+
+
+T = TypeVar("T")
+
+
+def _is_optional(tp: Any) -> bool:
+    origin = get_origin(tp)
+    return origin is not None and type(None) in get_args(tp)
+
+
+def _coerce_dataclass(cls: type[T], values: dict[str, Any] | None) -> T:
+    values = values or {}
+    hints = get_type_hints(cls)
+    kwargs = {}
+    for f in fields(cls):
+        if f.name not in values:
+            continue
+        value = values[f.name]
+        target_type = hints.get(f.name)
+        if is_dataclass(target_type) and isinstance(value, dict):
+            kwargs[f.name] = _coerce_dataclass(target_type, value)
+        elif target_type is not None and _is_optional(target_type) and value is not None:
+            inner = next(tp for tp in get_args(target_type) if tp is not type(None))
+            kwargs[f.name] = inner(value)
+        else:
+            kwargs[f.name] = value
+    return cls(**kwargs)
+
+
+def load_config(path: str | Path) -> ExperimentConfig:
+    raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    return ExperimentConfig(
+        data=_coerce_dataclass(DataConfig, raw.get("data")),
+        tae=_coerce_dataclass(TAEConfig, raw.get("tae")),
+        flow_model=_coerce_dataclass(FlowModelConfig, raw.get("flow_model")),
+        loss=_coerce_dataclass(LossConfig, raw.get("loss")),
+        train=_coerce_dataclass(TrainConfig, raw.get("train")),
+        inference=_coerce_dataclass(InferenceConfig, raw.get("inference")),
+    )
+
+
+def asdict_shallow(obj: Any) -> dict[str, Any]:
+    if not is_dataclass(obj):
+        raise TypeError(f"expected dataclass, got {type(obj)!r}")
+    out = {}
+    for f in fields(obj):
+        value = getattr(obj, f.name)
+        out[f.name] = asdict_shallow(value) if is_dataclass(value) else value
+    return out
+
+
+def add_config_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--config", type=str, required=True, help="Path to a YAML experiment config.")

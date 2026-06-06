@@ -1,0 +1,7 @@
+torch
+numpy
+pyyaml
+tqdm
+huggingface-hub
+sentencepiece
+pytest
