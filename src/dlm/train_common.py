@@ -5,6 +5,7 @@ import json
 import time
 from pathlib import Path
 from typing import Any, Iterator
+import warnings
 
 import torch
 import torch.distributed as dist
@@ -70,21 +71,185 @@ class JsonlLogger:
         self.run_dir = ensure_run_dir(run_dir)
         self.path = self.run_dir / "log.jsonl"
         self.config_path = self.run_dir / "config.json"
+        self._cfg: ExperimentConfig | None = None
+        self._tb_writer = None
+        self._wandb = None
+        self._trackio = None
+        self._clearml_task = None
+        self._clearml_logger = None
+        self._initialized = False
 
     def write_config(self, cfg: ExperimentConfig) -> None:
-        if self.rank == 0:
-            self.config_path.write_text(json.dumps(asdict_shallow(cfg), indent=2), encoding="utf-8")
+        if self.rank != 0:
+            return
+        self._cfg = cfg
+        config = asdict_shallow(cfg)
+        self.config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+        self._init_backends(config)
+
+    def _active_backends(self) -> set[str]:
+        if self._cfg is None:
+            return {"jsonl"}
+        return {name.lower() for name in self._cfg.logging.backends}
+
+    def _run_name(self) -> str:
+        if self._cfg is None or self._cfg.logging.run_name is None:
+            return self.run_dir.name
+        return self._cfg.logging.run_name
+
+    def _init_backends(self, config: dict[str, Any]) -> None:
+        if self._initialized:
+            return
+        self._initialized = True
+        backends = self._active_backends()
+        supported = {"jsonl", "tensorboard", "wandb", "trackio", "clearml"}
+        unknown = sorted(backends - supported)
+        if unknown:
+            warnings.warn(f"Unknown logging backends ignored: {unknown}")
+        if self._cfg is None:
+            return
+        logging_cfg = self._cfg.logging
+        if "tensorboard" in backends:
+            try:
+                from torch.utils.tensorboard import SummaryWriter
+
+                tb_dir = logging_cfg.tensorboard_dir or str(self.run_dir / "tensorboard")
+                self._tb_writer = SummaryWriter(log_dir=tb_dir)
+                self._tb_writer.add_text("config/json", json.dumps(config, indent=2), global_step=0)
+            except Exception as exc:
+                warnings.warn(f"TensorBoard logging disabled: {exc}")
+        if "wandb" in backends:
+            try:
+                import wandb
+
+                init_kwargs: dict[str, Any] = {
+                    "project": logging_cfg.project,
+                    "name": self._run_name(),
+                    "group": logging_cfg.group,
+                    "config": config,
+                    "tags": logging_cfg.tags or None,
+                    "dir": str(self.run_dir),
+                }
+                if logging_cfg.wandb_entity is not None:
+                    init_kwargs["entity"] = logging_cfg.wandb_entity
+                if logging_cfg.wandb_mode is not None:
+                    init_kwargs["mode"] = logging_cfg.wandb_mode
+                self._wandb = wandb
+                self._wandb.init(**{k: v for k, v in init_kwargs.items() if v is not None})
+            except Exception as exc:
+                warnings.warn(f"W&B logging disabled: {exc}")
+        if "trackio" in backends:
+            try:
+                import trackio
+
+                init_kwargs = {
+                    "project": logging_cfg.project,
+                    "name": self._run_name(),
+                    "group": logging_cfg.group,
+                    "config": config,
+                    "space_id": logging_cfg.trackio_space_id,
+                    "server_url": logging_cfg.trackio_server_url,
+                    "auto_log_gpu": logging_cfg.trackio_auto_log_gpu,
+                }
+                self._trackio = trackio
+                self._trackio.init(**{k: v for k, v in init_kwargs.items() if v is not None})
+            except Exception as exc:
+                warnings.warn(f"Trackio logging disabled: {exc}")
+        if "clearml" in backends:
+            try:
+                from clearml import Task
+
+                project_name = logging_cfg.clearml_project or logging_cfg.project
+                task_name = logging_cfg.clearml_task_name or self._run_name()
+                self._clearml_task = Task.init(project_name=project_name, task_name=task_name)
+                self._clearml_task.connect(config)
+                self._clearml_logger = self._clearml_task.get_logger()
+            except Exception as exc:
+                warnings.warn(f"ClearML logging disabled: {exc}")
+
+    @staticmethod
+    def _numeric_metrics(event: dict[str, Any]) -> dict[str, float]:
+        metrics = {}
+        for key, value in event.items():
+            if key in {"step", "time"}:
+                continue
+            if isinstance(value, bool):
+                continue
+            if isinstance(value, int | float) and value is not None:
+                metrics[key] = float(value)
+        return metrics
+
+    @staticmethod
+    def _step(event: dict[str, Any]) -> int | None:
+        step = event.get("step")
+        return int(step) if isinstance(step, int) else None
+
+    def _log_tensorboard(self, event: dict[str, Any]) -> None:
+        if self._tb_writer is None:
+            return
+        step = self._step(event) or 0
+        prefix = str(event.get("event", "metrics"))
+        for key, value in self._numeric_metrics(event).items():
+            self._tb_writer.add_scalar(f"{prefix}/{key}", value, global_step=step)
+        for key, value in event.items():
+            if key in {"event", "step", "time"} or isinstance(value, int | float | bool) or value is None:
+                continue
+            self._tb_writer.add_text(f"{prefix}/{key}", str(value), global_step=step)
+
+    def _log_wandb(self, event: dict[str, Any]) -> None:
+        if self._wandb is None:
+            return
+        payload = {k: v for k, v in event.items() if k not in {"time"}}
+        self._wandb.log(payload, step=self._step(event))
+
+    def _log_trackio(self, event: dict[str, Any]) -> None:
+        if self._trackio is None:
+            return
+        payload = {k: v for k, v in event.items() if k not in {"time"}}
+        self._trackio.log(payload, step=self._step(event))
+
+    def _log_clearml(self, event: dict[str, Any]) -> None:
+        if self._clearml_logger is None:
+            return
+        iteration = self._step(event) or 0
+        title = str(event.get("event", "metrics"))
+        for key, value in self._numeric_metrics(event).items():
+            self._clearml_logger.report_scalar(title=title, series=key, value=value, iteration=iteration)
 
     def log(self, event: dict[str, Any], console: bool = True) -> None:
         if self.rank != 0:
             return
         event = dict(event)
         event.setdefault("time", time.time())
-        with self.path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(event, sort_keys=True) + "\n")
+        backends = self._active_backends()
+        if "jsonl" in backends:
+            with self.path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(event, sort_keys=True) + "\n")
+        self._log_tensorboard(event)
+        self._log_wandb(event)
+        self._log_trackio(event)
+        self._log_clearml(event)
         if console:
             msg = " ".join(f"{k}:{v}" for k, v in event.items() if k != "time")
             print(msg, flush=True)
+
+    def close(self) -> None:
+        if self.rank != 0:
+            return
+        if self._tb_writer is not None:
+            self._tb_writer.flush()
+            self._tb_writer.close()
+            self._tb_writer = None
+        if self._wandb is not None:
+            self._wandb.finish()
+            self._wandb = None
+        if self._trackio is not None:
+            self._trackio.finish()
+            self._trackio = None
+        if self._clearml_task is not None:
+            self._clearml_task.close()
+            self._clearml_task = None
+            self._clearml_logger = None
 
 
 def build_bpb_luts(cfg: ExperimentConfig, device: torch.device):

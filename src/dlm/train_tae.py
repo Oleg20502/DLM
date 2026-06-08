@@ -99,6 +99,7 @@ def main() -> None:
         elapsed = time.perf_counter() - start
         logger.log({"event": "done_tae", "elapsed_seconds": round(elapsed, 3)})
     finally:
+        logger.close()
         teardown_runtime(distributed)
 
 

@@ -73,6 +73,23 @@ class TrainConfig:
 
 
 @dataclass
+class LoggingConfig:
+    backends: list[str] = field(default_factory=lambda: ["jsonl"])
+    project: str = "diffusion-looplm"
+    run_name: str | None = None
+    group: str | None = None
+    tags: list[str] = field(default_factory=list)
+    tensorboard_dir: str | None = None
+    wandb_entity: str | None = None
+    wandb_mode: str | None = None
+    trackio_space_id: str | None = None
+    trackio_server_url: str | None = None
+    trackio_auto_log_gpu: bool | None = None
+    clearml_project: str | None = None
+    clearml_task_name: str | None = None
+
+
+@dataclass
 class InferenceConfig:
     ode_method: str = "midpoint"
     ode_steps: int = 32
@@ -88,6 +105,7 @@ class ExperimentConfig:
     flow_model: FlowModelConfig = field(default_factory=FlowModelConfig)
     loss: LossConfig = field(default_factory=LossConfig)
     train: TrainConfig = field(default_factory=TrainConfig)
+    logging: LoggingConfig = field(default_factory=LoggingConfig)
     inference: InferenceConfig = field(default_factory=InferenceConfig)
 
 
@@ -126,6 +144,7 @@ def load_config(path: str | Path) -> ExperimentConfig:
         flow_model=_coerce_dataclass(FlowModelConfig, raw.get("flow_model")),
         loss=_coerce_dataclass(LossConfig, raw.get("loss")),
         train=_coerce_dataclass(TrainConfig, raw.get("train")),
+        logging=_coerce_dataclass(LoggingConfig, raw.get("logging")),
         inference=_coerce_dataclass(InferenceConfig, raw.get("inference")),
     )
 

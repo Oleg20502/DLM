@@ -61,6 +61,31 @@ conda run -n torch python -m dlm.train_tae --config configs/smoke_tae_cpu.yaml
 conda run -n torch python -m dlm.train_flow --config configs/smoke_flow_cpu.yaml
 ```
 
+## Experiment Logging
+
+JSONL logging is enabled by default. Additional backends are optional and lazy-loaded:
+
+```yaml
+logging:
+  backends: [jsonl, tensorboard, wandb, trackio, clearml]
+  project: diffusion-looplm
+  run_name: flow_mix_10m_seed1337
+  group: flow_10m
+  tensorboard_dir: runs/tb/flow_mix_10m_seed1337
+  wandb_entity: null
+  wandb_mode: offline
+  trackio_space_id: null
+  trackio_server_url: null
+  clearml_project: diffusion-looplm
+  clearml_task_name: flow_mix_10m_seed1337
+```
+
+Install tracking extras when needed:
+
+```powershell
+pip install -e ".[tracking]"
+```
+
 ## Notes
 
 - Flow training defaults to a frozen, separately pretrained token autoencoder.

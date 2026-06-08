@@ -19,6 +19,12 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest"]
+tracking = [
+  "tensorboard",
+  "wandb",
+  "trackio",
+  "clearml",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
