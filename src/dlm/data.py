@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import bisect
 import glob
 import os
 import random
@@ -13,20 +14,41 @@ from dlm.config import DataConfig
 
 DATAFILE_MAGIC = 20240520
 DATAFILE_VERSION = 1
+SHARD_HEADER_INTS = 256
+SHARD_HEADER_BYTES = SHARD_HEADER_INTS * np.dtype("<i4").itemsize
+SHARD_TOKEN_BYTES = np.dtype("<u2").itemsize
+
+
+def shard_token_count(file: str | Path) -> int:
+    path = Path(file)
+    header = np.fromfile(path, dtype="<i4", count=SHARD_HEADER_INTS)
+    if header.size != SHARD_HEADER_INTS or int(header[0]) != DATAFILE_MAGIC or int(header[1]) != DATAFILE_VERSION:
+        raise ValueError(f"Unexpected shard header for {path}")
+    num_tokens = int(header[2])
+    expected_size = SHARD_HEADER_BYTES + num_tokens * SHARD_TOKEN_BYTES
+    if path.stat().st_size != expected_size:
+        raise ValueError(f"Shard size mismatch for {path}: expected {expected_size} bytes")
+    return num_tokens
+
+
+def read_shard_token_range(file: str | Path, start: int, length: int, num_tokens: int | None = None) -> Tensor:
+    path = Path(file)
+    num_tokens = shard_token_count(path) if num_tokens is None else num_tokens
+    if start < 0 or length < 0 or start + length > num_tokens:
+        raise ValueError(f"Invalid token range start={start} length={length} for {path} with {num_tokens} tokens")
+    if length == 0:
+        return torch.empty((0,), dtype=torch.int64)
+    offset = SHARD_HEADER_BYTES + start * SHARD_TOKEN_BYTES
+    tokens_np = np.fromfile(path, dtype="<u2", count=length, offset=offset)
+    if tokens_np.size != length:
+        raise ValueError(f"Short range read for {path}: wanted {length}, got {tokens_np.size}")
+    return torch.from_numpy(tokens_np.astype(np.int64, copy=False))
 
 
 def load_data_shard(file: str | Path) -> Tensor:
     path = Path(file)
-    header_bytes = 256 * np.dtype("<i4").itemsize
-    token_bytes = np.dtype("<u2").itemsize
-    header = np.fromfile(path, dtype="<i4", count=256)
-    if header.size != 256 or int(header[0]) != DATAFILE_MAGIC or int(header[1]) != DATAFILE_VERSION:
-        raise ValueError(f"Unexpected shard header for {path}")
-    num_tokens = int(header[2])
-    expected_size = header_bytes + num_tokens * token_bytes
-    if path.stat().st_size != expected_size:
-        raise ValueError(f"Shard size mismatch for {path}: expected {expected_size} bytes")
-    tokens_np = np.fromfile(path, dtype="<u2", count=num_tokens, offset=header_bytes)
+    num_tokens = shard_token_count(path)
+    tokens_np = np.fromfile(path, dtype="<u2", count=num_tokens, offset=SHARD_HEADER_BYTES)
     if tokens_np.size != num_tokens:
         raise ValueError(f"Short read for {path}")
     return torch.from_numpy(tokens_np.astype(np.uint16, copy=False))
@@ -83,6 +105,47 @@ class SyntheticTokenStream:
         return torch.randint(0, self.vocab_size, (n,), generator=self.rng, dtype=torch.int64)
 
 
+class TensorTokenReader:
+    def __init__(self, tokens: Tensor):
+        self.tokens = tokens.to(dtype=torch.int64)
+        self.total_tokens = int(self.tokens.numel())
+
+    def read(self, start: int, length: int) -> Tensor:
+        if start < 0 or length < 0 or start + length > self.total_tokens:
+            raise ValueError(f"Invalid token range start={start} length={length} for {self.total_tokens} tokens")
+        return self.tokens[start : start + length]
+
+
+class ShardedTokenReader:
+    def __init__(self, pattern: str):
+        self.files = [Path(p) for p in sorted(glob.glob(pattern))]
+        if not self.files:
+            raise FileNotFoundError(f"No files found for pattern: {pattern}")
+        self.lengths = [shard_token_count(file) for file in self.files]
+        self.offsets = [0]
+        for length in self.lengths:
+            self.offsets.append(self.offsets[-1] + length)
+        self.total_tokens = self.offsets[-1]
+
+    def read(self, start: int, length: int) -> Tensor:
+        if start < 0 or length < 0 or start + length > self.total_tokens:
+            raise ValueError(f"Invalid token range start={start} length={length} for {self.total_tokens} tokens")
+        if length == 0:
+            return torch.empty((0,), dtype=torch.int64)
+        chunks: list[Tensor] = []
+        cursor = start
+        remaining = length
+        while remaining > 0:
+            shard_idx = bisect.bisect_right(self.offsets, cursor) - 1
+            shard_offset = cursor - self.offsets[shard_idx]
+            available = self.lengths[shard_idx] - shard_offset
+            n = min(remaining, available)
+            chunks.append(read_shard_token_range(self.files[shard_idx], shard_offset, n, self.lengths[shard_idx]))
+            cursor += n
+            remaining -= n
+        return chunks[0] if len(chunks) == 1 else torch.cat(chunks)
+
+
 class DistributedTokenLoader:
     def __init__(
         self,
@@ -119,14 +182,12 @@ def val_pattern(data: DataConfig) -> str:
     return str(Path(data.data_path) / "fineweb_val_*.bin")
 
 
-def load_validation_tokens(data: DataConfig, *, seed: int, min_tokens: int) -> Tensor:
+def build_validation_token_reader(data: DataConfig, *, seed: int, min_tokens: int) -> TensorTokenReader | ShardedTokenReader:
     if data.synthetic_tokens:
         rng = torch.Generator().manual_seed(seed + 10_000)
-        return torch.randint(0, data.vocab_size, (min_tokens,), generator=rng, dtype=torch.int64)
-    files = [Path(p) for p in sorted(glob.glob(val_pattern(data)))]
-    if not files:
-        raise FileNotFoundError(f"No validation shards found for pattern: {val_pattern(data)}")
-    return torch.cat([load_data_shard(file).to(dtype=torch.int64) for file in files])
+        tokens = torch.randint(0, data.vocab_size, (min_tokens,), generator=rng, dtype=torch.int64)
+        return TensorTokenReader(tokens)
+    return ShardedTokenReader(val_pattern(data))
 
 
 def finite_validation_pair_batches(
@@ -146,11 +207,11 @@ def finite_validation_pair_batches(
         raise ValueError(f"local validation batch tokens={local_batch_tokens} must be divisible by seq_len={seq_len}")
 
     min_tokens = max(global_batch_tokens + 1, seq_len * world_size + 1)
-    tokens = load_validation_tokens(data, seed=seed, min_tokens=min_tokens)
-    if tokens.numel() < 2:
+    reader = build_validation_token_reader(data, seed=seed, min_tokens=min_tokens)
+    if reader.total_tokens < 2:
         return
 
-    total_pairs = tokens.numel() - 1
+    total_pairs = reader.total_tokens - 1
     global_seq_pairs = seq_len * world_size
     usable_pairs = (total_pairs // global_seq_pairs) * global_seq_pairs
     if usable_pairs <= 0:
@@ -160,8 +221,9 @@ def finite_validation_pair_batches(
     start = rank * local_pairs
     for offset in range(0, local_pairs, local_batch_tokens):
         n = min(local_batch_tokens, local_pairs - offset)
-        prev_ids = tokens[start + offset : start + offset + n]
-        target_ids = tokens[start + offset + 1 : start + offset + n + 1]
+        span = reader.read(start + offset, n + 1)
+        prev_ids = span[:-1]
+        target_ids = span[1:]
         yield (
             prev_ids.reshape(-1, seq_len).to(device, non_blocking=True),
             target_ids.reshape(-1, seq_len).to(device, non_blocking=True),
