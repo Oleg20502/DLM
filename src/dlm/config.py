@@ -15,7 +15,7 @@ class DataConfig:
     vocab_size: int = 1024
     seq_len: int = 1024
     train_shards: int = 80
-    synthetic_tokens: bool = False
+    synthetic_tokens: bool = False   # Needec for smoke tests. When True generates random token sequences.
 
 
 @dataclass

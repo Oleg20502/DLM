@@ -19,16 +19,25 @@ class RMSNorm(nn.Module):
         return y * self.weight.to(dtype=x.dtype)
 
 
+class SwiGLULayer(nn.Module):
+    def __init__(self, in_dim: int, hidden_dim: int, out_dim: int):
+        super().__init__()
+        self.gate = nn.Linear(in_dim, hidden_dim, bias=False)
+        self.up = nn.Linear(in_dim, hidden_dim, bias=False)
+        self.down = nn.Linear(hidden_dim, out_dim, bias=False)
+
+    def forward(self, x: Tensor) -> Tensor:
+        return self.down(F.silu(self.gate(x)) * self.up(x))
+
+
 class MLP(nn.Module):
     def __init__(self, dim: int, mlp_mult: int):
         super().__init__()
-        hidden = dim * mlp_mult
-        self.fc = nn.Linear(dim, hidden, bias=False)
-        self.proj = nn.Linear(hidden, dim, bias=False)
+        hidden = max(1, int(2 * dim * mlp_mult / 3))
+        self.swiglu = SwiGLULayer(dim, hidden, dim)
 
     def forward(self, x: Tensor) -> Tensor:
-        x = F.silu(self.fc(x))
-        return self.proj(x)
+        return self.swiglu(x)
 
 
 class TimeEmbedding(nn.Module):

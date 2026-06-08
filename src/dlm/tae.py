@@ -6,7 +6,7 @@ import torch
 from torch import Tensor, nn
 
 from dlm.config import TAEConfig
-from dlm.modules import RMSNorm, TransformerBlock
+from dlm.modules import RMSNorm, SwiGLULayer, TransformerBlock
 from dlm.tokenizer import cross_entropy_and_accuracy
 
 
@@ -56,7 +56,7 @@ class MLPTAE(TokenAutoencoder):
         enc_layers: list[nn.Module] = []
         dim = hidden_dim
         for _ in range(max(num_layers - 1, 0)):
-            enc_layers.extend([nn.Linear(dim, hidden_dim), nn.SiLU()])
+            enc_layers.append(SwiGLULayer(dim, hidden_dim, hidden_dim))
             dim = hidden_dim
         enc_layers.append(nn.Linear(dim, latent_dim))
         self.encoder = nn.Sequential(*enc_layers)
@@ -64,7 +64,7 @@ class MLPTAE(TokenAutoencoder):
         dec_layers: list[nn.Module] = []
         dim = latent_dim
         for _ in range(max(num_layers - 1, 0)):
-            dec_layers.extend([nn.Linear(dim, hidden_dim), nn.SiLU()])
+            dec_layers.append(SwiGLULayer(dim, hidden_dim, hidden_dim))
             dim = hidden_dim
         dec_layers.append(nn.Linear(dim, vocab_size))
         self.decoder = nn.Sequential(*dec_layers)
