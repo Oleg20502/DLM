@@ -6,7 +6,7 @@ import torch
 from torch import Tensor, nn
 
 from dlm.config import TAEConfig
-from dlm.modules import LearnedPositions, RMSNorm, TransformerBlock
+from dlm.modules import RMSNorm, TransformerBlock
 from dlm.tokenizer import cross_entropy_and_accuracy
 
 
@@ -85,33 +85,32 @@ class CausalTransformerTAE(TokenAutoencoder):
         num_layers: int,
         num_heads: int,
         mlp_mult: int,
+        rope_base: float,
     ):
         super().__init__()
         self.vocab_size = vocab_size
         self.latent_dim = latent_dim
         self.embed = nn.Embedding(vocab_size, hidden_dim)
-        self.enc_pos = LearnedPositions(hidden_dim)
         self.enc_blocks = nn.ModuleList(
-            [TransformerBlock(hidden_dim, num_heads, mlp_mult) for _ in range(num_layers)]
+            [TransformerBlock(hidden_dim, num_heads, mlp_mult, rope_base=rope_base) for _ in range(num_layers)]
         )
         self.enc_norm = RMSNorm(hidden_dim)
         self.to_latent = nn.Linear(hidden_dim, latent_dim)
         self.from_latent = nn.Linear(latent_dim, hidden_dim)
-        self.dec_pos = LearnedPositions(hidden_dim)
         self.dec_blocks = nn.ModuleList(
-            [TransformerBlock(hidden_dim, num_heads, mlp_mult) for _ in range(num_layers)]
+            [TransformerBlock(hidden_dim, num_heads, mlp_mult, rope_base=rope_base) for _ in range(num_layers)]
         )
         self.dec_norm = RMSNorm(hidden_dim)
         self.to_logits = nn.Linear(hidden_dim, vocab_size)
 
     def encode(self, input_ids: Tensor) -> Tensor:
-        x = self.enc_pos(self.embed(input_ids))
+        x = self.embed(input_ids)
         for block in self.enc_blocks:
             x = block(x)
         return self.to_latent(self.enc_norm(x))
 
     def decode(self, latents: Tensor) -> Tensor:
-        x = self.dec_pos(self.from_latent(latents))
+        x = self.from_latent(latents)
         for block in self.dec_blocks:
             x = block(x)
         return self.to_logits(self.dec_norm(x))
@@ -130,6 +129,7 @@ def build_tae(config: TAEConfig, vocab_size: int) -> TokenAutoencoder:
             config.num_layers,
             config.num_heads,
             config.mlp_mult,
+            config.rope_base,
         )
     raise ValueError(f"unknown TAE variant {config.variant!r}")
 

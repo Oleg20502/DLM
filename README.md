@@ -64,6 +64,8 @@ conda run -n torch python -m dlm.train_flow --config configs/smoke_flow_cpu.yaml
 ## Notes
 
 - Flow training defaults to a frozen, separately pretrained token autoencoder.
+- Transformer TAE and flow models use RoPE attention positions, not learned
+  position embeddings.
 - CE/BPB is a teacher-forced proxy from decoded denoised latents, not an official
   autoregressive Parameter Golf score.
 - `sentencepiece` is required for real tokenizer/BPB runs.

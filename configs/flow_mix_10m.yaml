@@ -14,10 +14,11 @@ flow_model:
   variant: target_mixing
   latent_dim: 256
   model_dim: 224
-  num_layers: 8
+  num_layers: 12
   num_heads: 8
   mlp_mult: 4
   time_dim: 224
+  rope_base: 10000.0
 loss:
   parameterization: velocity
   reconstruction_weight: 0.0

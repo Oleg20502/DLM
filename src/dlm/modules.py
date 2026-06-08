@@ -56,26 +56,35 @@ class TimeEmbedding(nn.Module):
         return self.mlp(emb.to(dtype=t.dtype))
 
 
-class LearnedPositions(nn.Module):
-    def __init__(self, dim: int, max_seq_len: int = 8192):
-        super().__init__()
-        self.pos = nn.Embedding(max_seq_len, dim)
-
-    def forward(self, x: Tensor) -> Tensor:
-        seq_len = x.size(1)
-        if seq_len > self.pos.num_embeddings:
-            raise ValueError(f"seq_len={seq_len} exceeds max_seq_len={self.pos.num_embeddings}")
-        idx = torch.arange(seq_len, device=x.device)
-        return x + self.pos(idx)[None, :, :].to(dtype=x.dtype)
+def _apply_rope_one(x: Tensor, rope_base: float) -> Tensor:
+    head_dim = x.size(-1)
+    if head_dim % 2 != 0:
+        raise ValueError("RoPE requires an even attention head dimension")
+    seq_len = x.size(-2)
+    inv_freq = 1.0 / (
+        rope_base
+        ** (torch.arange(0, head_dim, 2, device=x.device, dtype=torch.float32) / head_dim)
+    )
+    pos = torch.arange(seq_len, device=x.device, dtype=torch.float32)
+    angles = torch.outer(pos, inv_freq)
+    cos = angles.cos()[None, None, :, :].to(dtype=x.dtype)
+    sin = angles.sin()[None, None, :, :].to(dtype=x.dtype)
+    x_even = x[..., 0::2]
+    x_odd = x[..., 1::2]
+    out = torch.empty_like(x)
+    out[..., 0::2] = x_even * cos - x_odd * sin
+    out[..., 1::2] = x_even * sin + x_odd * cos
+    return out
 
 
 class CausalSelfAttention(nn.Module):
-    def __init__(self, dim: int, num_heads: int):
+    def __init__(self, dim: int, num_heads: int, rope_base: float = 10000.0):
         super().__init__()
         if dim % num_heads != 0:
             raise ValueError("dim must be divisible by num_heads")
         self.num_heads = num_heads
         self.head_dim = dim // num_heads
+        self.rope_base = rope_base
         self.qkv = nn.Linear(dim, 3 * dim, bias=False)
         self.proj = nn.Linear(dim, dim, bias=False)
 
@@ -85,18 +94,21 @@ class CausalSelfAttention(nn.Module):
         q = q.view(bsz, seq_len, self.num_heads, self.head_dim).transpose(1, 2)
         k = k.view(bsz, seq_len, self.num_heads, self.head_dim).transpose(1, 2)
         v = v.view(bsz, seq_len, self.num_heads, self.head_dim).transpose(1, 2)
+        q = _apply_rope_one(q, self.rope_base)
+        k = _apply_rope_one(k, self.rope_base)
         y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
         y = y.transpose(1, 2).contiguous().view(bsz, seq_len, dim)
         return self.proj(y)
 
 
 class CausalCrossAttention(nn.Module):
-    def __init__(self, dim: int, num_heads: int):
+    def __init__(self, dim: int, num_heads: int, rope_base: float = 10000.0):
         super().__init__()
         if dim % num_heads != 0:
             raise ValueError("dim must be divisible by num_heads")
         self.num_heads = num_heads
         self.head_dim = dim // num_heads
+        self.rope_base = rope_base
         self.q = nn.Linear(dim, dim, bias=False)
         self.k = nn.Linear(dim, dim, bias=False)
         self.v = nn.Linear(dim, dim, bias=False)
@@ -108,6 +120,8 @@ class CausalCrossAttention(nn.Module):
         q = self.q(query).view(bsz, tgt_len, self.num_heads, self.head_dim).transpose(1, 2)
         k = self.k(context).view(bsz, src_len, self.num_heads, self.head_dim).transpose(1, 2)
         v = self.v(context).view(bsz, src_len, self.num_heads, self.head_dim).transpose(1, 2)
+        q = _apply_rope_one(q, self.rope_base)
+        k = _apply_rope_one(k, self.rope_base)
         mask = torch.full((tgt_len, src_len), 0.0, device=query.device, dtype=query.dtype)
         mask = mask.masked_fill(torch.triu(torch.ones_like(mask, dtype=torch.bool), diagonal=1), float("-inf"))
         y = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
@@ -126,11 +140,18 @@ class AdaLN(nn.Module):
 
 
 class TransformerBlock(nn.Module):
-    def __init__(self, dim: int, num_heads: int, mlp_mult: int, time_dim: int | None = None):
+    def __init__(
+        self,
+        dim: int,
+        num_heads: int,
+        mlp_mult: int,
+        time_dim: int | None = None,
+        rope_base: float = 10000.0,
+    ):
         super().__init__()
         self.attn_norm = RMSNorm(dim)
         self.mlp_norm = RMSNorm(dim)
-        self.attn = CausalSelfAttention(dim, num_heads)
+        self.attn = CausalSelfAttention(dim, num_heads, rope_base)
         self.mlp = MLP(dim, mlp_mult)
         self.attn_adaln = AdaLN(dim, time_dim) if time_dim is not None else None
         self.mlp_adaln = AdaLN(dim, time_dim) if time_dim is not None else None
@@ -151,12 +172,19 @@ class TransformerBlock(nn.Module):
 
 
 class CrossTransformerBlock(nn.Module):
-    def __init__(self, dim: int, num_heads: int, mlp_mult: int, time_dim: int | None = None):
+    def __init__(
+        self,
+        dim: int,
+        num_heads: int,
+        mlp_mult: int,
+        time_dim: int | None = None,
+        rope_base: float = 10000.0,
+    ):
         super().__init__()
         self.cross_norm = RMSNorm(dim)
         self.ctx_norm = RMSNorm(dim)
         self.mlp_norm = RMSNorm(dim)
-        self.cross = CausalCrossAttention(dim, num_heads)
+        self.cross = CausalCrossAttention(dim, num_heads, rope_base)
         self.mlp = MLP(dim, mlp_mult)
         self.cross_adaln = AdaLN(dim, time_dim) if time_dim is not None else None
         self.mlp_adaln = AdaLN(dim, time_dim) if time_dim is not None else None

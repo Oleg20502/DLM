@@ -13,11 +13,12 @@ tae:
 flow_model:
   variant: two_stream
   latent_dim: 256
-  model_dim: 192
-  num_layers: 6
+  model_dim: 224
+  num_layers: 8
   num_heads: 8
   mlp_mult: 4
-  time_dim: 192
+  time_dim: 224
+  rope_base: 10000.0
 loss:
   parameterization: velocity
   reconstruction_weight: 0.0

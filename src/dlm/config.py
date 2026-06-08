@@ -26,6 +26,7 @@ class TAEConfig:
     num_layers: int = 2
     num_heads: int = 8
     mlp_mult: int = 4
+    rope_base: float = 10000.0
     checkpoint_path: str = "runs/tae/tae.pt"
 
 
@@ -40,6 +41,7 @@ class FlowModelConfig:
     num_heads: int = 8
     mlp_mult: int = 4
     time_dim: int = 512
+    rope_base: float = 10000.0
 
 
 @dataclass

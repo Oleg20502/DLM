@@ -13,13 +13,14 @@ tae:
 flow_model:
   variant: decoder_decoder
   latent_dim: 256
-  model_dim: 224
-  num_layers: 6
-  encoder_layers: 3
-  generator_layers: 3
+  model_dim: 256
+  num_layers: 10
+  encoder_layers: 5
+  generator_layers: 5
   num_heads: 8
   mlp_mult: 4
-  time_dim: 224
+  time_dim: 256
+  rope_base: 10000.0
 loss:
   parameterization: velocity
   reconstruction_weight: 0.0
