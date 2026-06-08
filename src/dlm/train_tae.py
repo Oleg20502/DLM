@@ -15,6 +15,7 @@ from dlm.train_common import (
     JsonlLogger,
     autocast_context,
     build_bpb_luts,
+    grad_scaler_for,
     maybe_compile,
     maybe_wrap_ddp,
     optimizer_for,
@@ -53,6 +54,7 @@ def main() -> None:
         model = maybe_compile(base_model, cfg.train.compile, device)
         model = maybe_wrap_ddp(model, distributed, device, local_rank)
         optimizer = optimizer_for(base_model, cfg.train.learning_rate, cfg.train.weight_decay)
+        scaler = grad_scaler_for(device, cfg.train.precision)
         train_loader = build_loader(cfg.data, split="train", rank=rank, world_size=world_size, device=device, seed=cfg.train.seed)
         val_loader = build_loader(cfg.data, split="val", rank=rank, world_size=world_size, device=device, seed=cfg.train.seed)
         luts = build_bpb_luts(cfg, device)
@@ -78,10 +80,11 @@ def main() -> None:
                     logits = model(x)
                     loss, _ = cross_entropy_and_accuracy(logits, x)
                     loss = loss / cfg.train.grad_accum_steps
-                loss.backward()
+                scaler.scale(loss).backward()
                 total_loss = total_loss + loss.detach()
             lr = set_lr(optimizer, cfg.train.learning_rate, step, cfg.train.iterations, cfg.train.warmup_steps)
-            optimizer.step()
+            scaler.step(optimizer)
+            scaler.update()
             if step % cfg.train.log_every == 0 or step == cfg.train.iterations - 1:
                 synced = sync_scalar(total_loss.detach(), distributed)
                 logger.log({"event": "train", "step": step, "loss": float(synced.item()), "lr": lr})

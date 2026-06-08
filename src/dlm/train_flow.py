@@ -18,6 +18,7 @@ from dlm.train_common import (
     JsonlLogger,
     autocast_context,
     build_bpb_luts,
+    grad_scaler_for,
     maybe_compile,
     maybe_wrap_ddp,
     optimizer_for,
@@ -119,6 +120,7 @@ def main() -> None:
         compiled_flow = maybe_compile(flow_model, cfg.train.compile, device)
         model = maybe_wrap_ddp(compiled_flow, distributed, device, local_rank)
         optimizer = optimizer_for(trainable_for_optim, cfg.train.learning_rate, cfg.train.weight_decay)
+        scaler = grad_scaler_for(device, cfg.train.precision)
         train_loader = build_loader(cfg.data, split="train", rank=rank, world_size=world_size, device=device, seed=cfg.train.seed)
         val_loader = build_loader(cfg.data, split="val", rank=rank, world_size=world_size, device=device, seed=cfg.train.seed)
         luts = build_bpb_luts(cfg, device)
@@ -145,12 +147,13 @@ def main() -> None:
                 with autocast_context(device, cfg.train.precision):
                     loss, metrics = flow_step(tae, model, x, cfg)
                     loss = loss / cfg.train.grad_accum_steps
-                loss.backward()
+                scaler.scale(loss).backward()
                 total_loss = total_loss + loss.detach()
                 agg["fm_mse"] = agg["fm_mse"] + metrics["fm_mse"] / cfg.train.grad_accum_steps
                 agg["denoise_ce"] = agg["denoise_ce"] + metrics["denoise_ce"] / cfg.train.grad_accum_steps
             lr = set_lr(optimizer, cfg.train.learning_rate, step, cfg.train.iterations, cfg.train.warmup_steps)
-            optimizer.step()
+            scaler.step(optimizer)
+            scaler.update()
             if step % cfg.train.log_every == 0 or step == cfg.train.iterations - 1:
                 logger.log(
                     {

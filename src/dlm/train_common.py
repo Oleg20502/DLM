@@ -60,6 +60,10 @@ def autocast_context(device: torch.device, precision: str) -> Iterator[None]:
     return contextlib.nullcontext()
 
 
+def grad_scaler_for(device: torch.device, precision: str) -> torch.cuda.amp.GradScaler:
+    return torch.cuda.amp.GradScaler(enabled=device.type == "cuda" and precision == "fp16")
+
+
 class JsonlLogger:
     def __init__(self, run_dir: str | Path, rank: int):
         self.rank = rank
