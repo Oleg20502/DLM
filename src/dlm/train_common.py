@@ -133,3 +133,9 @@ def sync_scalar(value: torch.Tensor, distributed: bool) -> torch.Tensor:
         dist.all_reduce(value, op=dist.ReduceOp.SUM)
         value = value / dist.get_world_size()
     return value
+
+
+def sum_across_ranks(value: torch.Tensor, distributed: bool) -> torch.Tensor:
+    if distributed:
+        dist.all_reduce(value, op=dist.ReduceOp.SUM)
+    return value

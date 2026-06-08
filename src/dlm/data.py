@@ -119,6 +119,55 @@ def val_pattern(data: DataConfig) -> str:
     return str(Path(data.data_path) / "fineweb_val_*.bin")
 
 
+def load_validation_tokens(data: DataConfig, *, seed: int, min_tokens: int) -> Tensor:
+    if data.synthetic_tokens:
+        rng = torch.Generator().manual_seed(seed + 10_000)
+        return torch.randint(0, data.vocab_size, (min_tokens,), generator=rng, dtype=torch.int64)
+    files = [Path(p) for p in sorted(glob.glob(val_pattern(data)))]
+    if not files:
+        raise FileNotFoundError(f"No validation shards found for pattern: {val_pattern(data)}")
+    return torch.cat([load_data_shard(file).to(dtype=torch.int64) for file in files])
+
+
+def finite_validation_pair_batches(
+    data: DataConfig,
+    *,
+    global_batch_tokens: int,
+    seq_len: int,
+    rank: int,
+    world_size: int,
+    device: torch.device,
+    seed: int,
+):
+    if global_batch_tokens % world_size != 0:
+        raise ValueError("global_batch_tokens must be divisible by world_size")
+    local_batch_tokens = global_batch_tokens // world_size
+    if local_batch_tokens % seq_len != 0:
+        raise ValueError(f"local validation batch tokens={local_batch_tokens} must be divisible by seq_len={seq_len}")
+
+    min_tokens = max(global_batch_tokens + 1, seq_len * world_size + 1)
+    tokens = load_validation_tokens(data, seed=seed, min_tokens=min_tokens)
+    if tokens.numel() < 2:
+        return
+
+    total_pairs = tokens.numel() - 1
+    global_seq_pairs = seq_len * world_size
+    usable_pairs = (total_pairs // global_seq_pairs) * global_seq_pairs
+    if usable_pairs <= 0:
+        return
+
+    local_pairs = usable_pairs // world_size
+    start = rank * local_pairs
+    for offset in range(0, local_pairs, local_batch_tokens):
+        n = min(local_batch_tokens, local_pairs - offset)
+        prev_ids = tokens[start + offset : start + offset + n]
+        target_ids = tokens[start + offset + 1 : start + offset + n + 1]
+        yield (
+            prev_ids.reshape(-1, seq_len).to(device, non_blocking=True),
+            target_ids.reshape(-1, seq_len).to(device, non_blocking=True),
+        )
+
+
 def build_loader(
     data: DataConfig,
     *,

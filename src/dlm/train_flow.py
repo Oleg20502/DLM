@@ -8,12 +8,12 @@ import torch
 import torch.nn.functional as F
 
 from dlm.config import add_config_arg, load_config
-from dlm.data import build_loader
+from dlm.data import build_loader, finite_validation_pair_batches
 from dlm.inference import sample_tokens
 from dlm.losses import fm_mse_loss, prediction_to_x0, sample_flow_batch
 from dlm.modules import count_parameters
 from dlm.tae import build_tae, load_tae_checkpoint
-from dlm.tokenizer import ce_to_bpb, cross_entropy_and_accuracy
+from dlm.tokenizer import cross_entropy_and_accuracy, token_byte_count
 from dlm.train_common import (
     JsonlLogger,
     autocast_context,
@@ -24,6 +24,7 @@ from dlm.train_common import (
     optimizer_for,
     set_lr,
     setup_runtime,
+    sum_across_ranks,
     sync_scalar,
     teardown_runtime,
 )
@@ -56,25 +57,78 @@ def flow_step(tae, model, input_ids, cfg):
     }
 
 
-def evaluate(tae, model, loader, cfg, device, luts, distributed):
+def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size):
     tae.eval()
     model.eval()
+    totals = torch.zeros(7, device=device, dtype=torch.float64)
     with torch.inference_mode():
-        x, _ = loader.next_batch(cfg.train.val_batch_tokens, cfg.data.seq_len, 1)
-        with autocast_context(device, cfg.train.precision):
-            loss, metrics = flow_step(tae, model, x, cfg)
-        fm = sync_scalar(metrics["fm_mse"].detach(), distributed)
-        ce = sync_scalar(metrics["denoise_ce"].detach(), distributed)
-        acc = sync_scalar(metrics["denoise_acc"].detach(), distributed)
-        bpb = ce_to_bpb(ce, x, x, luts)
+        for prev_ids, input_ids in finite_validation_pair_batches(
+            cfg.data,
+            global_batch_tokens=cfg.train.val_batch_tokens,
+            seq_len=cfg.data.seq_len,
+            rank=rank,
+            world_size=world_size,
+            device=device,
+            seed=cfg.train.seed,
+        ):
+            with autocast_context(device, cfg.train.precision):
+                latents = tae.encode(input_ids)
+                x_t, t, _, target = sample_flow_batch(latents, cfg.loss)
+                pred = model_forward(model, x_t, latents, t)
+                x0_pred = prediction_to_x0(pred, x_t, t, cfg.loss.parameterization)
+                logits = tae.decode(x0_pred)
+                ce_sum = F.cross_entropy(
+                    logits.reshape(-1, logits.size(-1)).float(),
+                    input_ids.reshape(-1),
+                    reduction="sum",
+                )
+                if cfg.loss.end_to_end and cfg.loss.reconstruction_weight > 0:
+                    rec_logits = tae(input_ids)
+                    rec_sum = F.cross_entropy(
+                        rec_logits.reshape(-1, rec_logits.size(-1)).float(),
+                        input_ids.reshape(-1),
+                        reduction="sum",
+                    )
+                else:
+                    rec_sum = torch.zeros((), device=device)
+            fm_sum = (pred.float() - target.float()).square().sum()
+            correct = (logits.argmax(dim=-1) == input_ids).sum()
+            if luts is not None:
+                bytes_sum = token_byte_count(prev_ids.reshape(-1), input_ids.reshape(-1), *luts).sum()
+            else:
+                bytes_sum = torch.zeros((), device=device)
+            totals += torch.stack(
+                [
+                    fm_sum.double(),
+                    torch.tensor(float(target.numel()), device=device, dtype=torch.float64),
+                    ce_sum.double(),
+                    torch.tensor(float(input_ids.numel()), device=device, dtype=torch.float64),
+                    correct.double(),
+                    bytes_sum.double(),
+                    rec_sum.double(),
+                ]
+            )
+    totals = sum_across_ranks(totals, distributed)
+    fm_sum, fm_count, ce_sum, token_count, correct, byte_count, rec_sum = totals.tolist()
+    if token_count <= 0 or fm_count <= 0:
+        raise RuntimeError("validation produced no usable tokens")
+    fm = fm_sum / fm_count
+    ce = ce_sum / token_count
+    rec = rec_sum / token_count
+    loss = fm + cfg.loss.latent_ce_weight * ce
+    if cfg.loss.end_to_end and cfg.loss.reconstruction_weight > 0:
+        loss += cfg.loss.reconstruction_weight * rec
+    bpb = ce_sum / torch.log(torch.tensor(2.0)).item() / byte_count if luts is not None and byte_count > 0 else None
     tae.train(cfg.loss.end_to_end)
     model.train()
     return {
-        "val_loss": float(sync_scalar(loss.detach(), distributed).item()),
-        "val_fm_mse": float(fm.item()),
-        "val_denoise_ce": float(ce.item()),
-        "val_denoise_acc": float(acc.item()),
+        "val_loss": float(loss),
+        "val_fm_mse": float(fm),
+        "val_denoise_ce": float(ce),
+        "val_denoise_acc": float(correct / token_count),
         "val_denoise_bpb": bpb,
+        "val_tokens": int(token_count),
+        "val_bytes": int(byte_count) if luts is not None else None,
     }
 
 
@@ -122,7 +176,6 @@ def main() -> None:
         optimizer = optimizer_for(trainable_for_optim, cfg.train.learning_rate, cfg.train.weight_decay)
         scaler = grad_scaler_for(device, cfg.train.precision)
         train_loader = build_loader(cfg.data, split="train", rank=rank, world_size=world_size, device=device, seed=cfg.train.seed)
-        val_loader = build_loader(cfg.data, split="val", rank=rank, world_size=world_size, device=device, seed=cfg.train.seed)
         luts = build_bpb_luts(cfg, device)
 
         logger.log(
@@ -166,7 +219,7 @@ def main() -> None:
                     }
                 )
             if cfg.train.val_every > 0 and (step % cfg.train.val_every == 0 or step == cfg.train.iterations - 1):
-                metrics = evaluate(tae, model, val_loader, cfg, device, luts, distributed)
+                metrics = evaluate(tae, model, cfg, device, luts, distributed, rank, world_size)
                 metrics.update({"event": "val", "step": step})
                 logger.log(metrics)
                 maybe_log_sample(tae, model.module if hasattr(model, "module") else model, cfg, device, logger, rank)
