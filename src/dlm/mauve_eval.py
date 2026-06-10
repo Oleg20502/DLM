@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+import warnings
+from dataclasses import replace
+from typing import Any
+
+import torch
+
+from dlm.config import ExperimentConfig
+from dlm.data import build_validation_token_reader
+from dlm.inference import sample_tokens
+from dlm.tae import TokenAutoencoder
+from dlm.tokenizer import load_sentencepiece
+from dlm.velocity import VelocityModel
+
+
+def _decode_ids(sp: Any, token_ids: torch.Tensor) -> str:
+    ids = [int(x) for x in token_ids.detach().cpu().tolist()]
+    if hasattr(sp, "decode"):
+        return sp.decode(ids)
+    return sp.DecodeIds(ids)
+
+
+def build_mauve_texts(
+    tae: TokenAutoencoder,
+    model: VelocityModel,
+    cfg: ExperimentConfig,
+    device: torch.device,
+) -> tuple[list[str], list[str]]:
+    if cfg.data.synthetic_tokens:
+        raise ValueError("MAUVE requires a real tokenizer and validation text, not synthetic tokens")
+    if not cfg.data.tokenizer_path:
+        raise ValueError("MAUVE requires data.tokenizer_path")
+
+    sp = load_sentencepiece(cfg.data.tokenizer_path)
+    mauve_cfg = cfg.mauve
+    span_len = mauve_cfg.prompt_tokens + mauve_cfg.continuation_tokens
+    if mauve_cfg.num_samples <= 0 or mauve_cfg.prompt_tokens <= 0 or mauve_cfg.continuation_tokens <= 0:
+        return [], []
+
+    reader = build_validation_token_reader(
+        cfg.data,
+        seed=mauve_cfg.seed,
+        min_tokens=mauve_cfg.num_samples * span_len + 1,
+    )
+    available = reader.total_tokens // span_len
+    num_samples = min(mauve_cfg.num_samples, available)
+    if num_samples <= 0:
+        return [], []
+
+    prompts = []
+    refs = []
+    for idx in range(num_samples):
+        span = reader.read(idx * span_len, span_len)
+        prompts.append(span[: mauve_cfg.prompt_tokens])
+        refs.append(span[mauve_cfg.prompt_tokens :])
+
+    p_text: list[str] = []
+    q_text: list[str] = []
+    prompt_batches = [
+        torch.stack(prompts[i : i + mauve_cfg.batch_size]).to(device)
+        for i in range(0, len(prompts), mauve_cfg.batch_size)
+    ]
+    ref_batches = [refs[i : i + mauve_cfg.batch_size] for i in range(0, len(refs), mauve_cfg.batch_size)]
+    sample_cfg = replace(
+        cfg.inference,
+        max_new_tokens=mauve_cfg.continuation_tokens,
+        seed=mauve_cfg.seed,
+    )
+
+    for batch_idx, (prompt_batch, ref_batch) in enumerate(zip(prompt_batches, ref_batches, strict=True)):
+        sample_cfg = replace(sample_cfg, seed=mauve_cfg.seed + batch_idx)
+        generated = sample_tokens(tae, model, prompt_batch, sample_cfg, cfg.loss)
+        generated_cont = generated[:, mauve_cfg.prompt_tokens :]
+        for ref_ids, gen_ids in zip(ref_batch, generated_cont, strict=True):
+            p_text.append(_decode_ids(sp, ref_ids))
+            q_text.append(_decode_ids(sp, gen_ids))
+    return p_text, q_text
+
+
+def compute_mauve_metric(
+    tae: TokenAutoencoder,
+    model: VelocityModel,
+    cfg: ExperimentConfig,
+    device: torch.device,
+    *,
+    rank: int,
+) -> dict[str, float | int | None]:
+    if rank != 0 or not cfg.mauve.enabled:
+        return {}
+    try:
+        from mauve import compute_mauve
+    except Exception as exc:
+        warnings.warn(f"MAUVE disabled because mauve-text is unavailable: {exc}")
+        return {"val_mauve": None}
+
+    was_tae_training = tae.training
+    was_model_training = model.training
+    tae.eval()
+    model.eval()
+    try:
+        p_text, q_text = build_mauve_texts(tae, model, cfg, device)
+        if not p_text or not q_text:
+            return {"val_mauve": None, "val_mauve_samples": 0}
+        out = compute_mauve(
+            p_text=p_text,
+            q_text=q_text,
+            featurize_model_name=cfg.mauve.featurize_model_name,
+            max_text_length=cfg.mauve.max_text_length,
+            device_id=cfg.mauve.device_id,
+            verbose=False,
+            seed=cfg.mauve.seed,
+            batch_size=cfg.mauve.batch_size,
+        )
+        return {
+            "val_mauve": float(out.mauve),
+            "val_mauve_samples": len(p_text),
+        }
+    except Exception as exc:
+        warnings.warn(f"MAUVE evaluation failed: {exc}")
+        return {"val_mauve": None}
+    finally:
+        tae.train(was_tae_training)
+        model.train(was_model_training)

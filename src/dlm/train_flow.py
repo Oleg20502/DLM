@@ -11,6 +11,7 @@ from dlm.config import add_config_arg, load_config
 from dlm.data import build_loader, finite_validation_pair_batches
 from dlm.inference import sample_tokens
 from dlm.losses import fm_mse_loss, prediction_to_x0, sample_flow_batch
+from dlm.mauve_eval import compute_mauve_metric
 from dlm.modules import count_parameters
 from dlm.tae import build_tae, load_tae_checkpoint
 from dlm.tokenizer import cross_entropy_and_accuracy, token_byte_count
@@ -220,6 +221,15 @@ def main() -> None:
                 )
             if cfg.train.val_every > 0 and (step % cfg.train.val_every == 0 or step == cfg.train.iterations - 1):
                 metrics = evaluate(tae, model, cfg, device, luts, distributed, rank, world_size)
+                metrics.update(
+                    compute_mauve_metric(
+                        tae,
+                        model.module if hasattr(model, "module") else model,
+                        cfg,
+                        device,
+                        rank=rank,
+                    )
+                )
                 metrics.update({"event": "val", "step": step})
                 logger.log(metrics)
                 maybe_log_sample(tae, model.module if hasattr(model, "module") else model, cfg, device, logger, rank)

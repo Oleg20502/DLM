@@ -90,6 +90,19 @@ class LoggingConfig:
 
 
 @dataclass
+class MauveConfig:
+    enabled: bool = False
+    num_samples: int = 32
+    batch_size: int = 4
+    prompt_tokens: int = 32
+    continuation_tokens: int = 64
+    max_text_length: int = 256
+    featurize_model_name: str = "gpt2-large"
+    device_id: int = -1
+    seed: int = 1337
+
+
+@dataclass
 class InferenceConfig:
     ode_method: str = "midpoint"
     ode_steps: int = 32
@@ -106,6 +119,7 @@ class ExperimentConfig:
     loss: LossConfig = field(default_factory=LossConfig)
     train: TrainConfig = field(default_factory=TrainConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
+    mauve: MauveConfig = field(default_factory=MauveConfig)
     inference: InferenceConfig = field(default_factory=InferenceConfig)
 
 
@@ -145,6 +159,7 @@ def load_config(path: str | Path) -> ExperimentConfig:
         loss=_coerce_dataclass(LossConfig, raw.get("loss")),
         train=_coerce_dataclass(TrainConfig, raw.get("train")),
         logging=_coerce_dataclass(LoggingConfig, raw.get("logging")),
+        mauve=_coerce_dataclass(MauveConfig, raw.get("mauve")),
         inference=_coerce_dataclass(InferenceConfig, raw.get("inference")),
     )
 

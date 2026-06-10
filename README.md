@@ -86,6 +86,28 @@ Install tracking extras when needed:
 pip install -e ".[tracking]"
 ```
 
+## MAUVE Evaluation
+
+MAUVE is optional because it is much heavier than scalar validation metrics. Enable it in a config:
+
+```yaml
+mauve:
+  enabled: true
+  num_samples: 128
+  batch_size: 4
+  prompt_tokens: 32
+  continuation_tokens: 64
+  max_text_length: 256
+  featurize_model_name: gpt2-large
+  device_id: 0
+```
+
+Install the extra dependency when needed:
+
+```powershell
+pip install -e ".[mauve]"
+```
+
 ## Notes
 
 - Flow training defaults to a frozen, separately pretrained token autoencoder.

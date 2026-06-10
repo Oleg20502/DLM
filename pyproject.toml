@@ -25,6 +25,9 @@ tracking = [
   "trackio",
   "clearml",
 ]
+mauve = [
+  "mauve-text",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
