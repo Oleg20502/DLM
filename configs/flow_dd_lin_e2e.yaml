@@ -9,6 +9,7 @@ tae:
   latent_dim: 256
   hidden_dim: 256
   num_layers: 2
+  latent_normalize: true
   checkpoint_path: null
 flow_model:
   variant: decoder_decoder
@@ -28,7 +29,7 @@ loss:
   end_to_end: True
   stopgrad_noised_latent: true
 train:
-  run_dir: runs/flow_dd_lin_e2e_10m/try_1
+  run_dir: runs/flow_dd_lin_e2e_10m/try_2
   iterations: 20000
   train_batch_tokens: 524288
   val_batch_tokens: 524288
@@ -39,6 +40,7 @@ train:
   log_every: 100
   val_every: 1000
   save_every: 1000
+  save_total_limit: 10
   precision: bf16
   compile: true
   seed: 1337
@@ -51,9 +53,9 @@ inference:
 logging:
   backends: [jsonl, tensorboard, trackio]
   project: diffusion-looplm
-  run_name: flow_dd_lin_e2e_10m_try_1
+  run_name: flow_dd_lin_e2e_10m_try_2
   group: dd_lin_e2e
-  tensorboard_dir: runs/tb/
+  tensorboard_dir: runs/tb/flow_dd_lin_e2e_10m_try_2
   wandb_entity: null
   wandb_mode: offline
   trackio_space_id: null
