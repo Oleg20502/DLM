@@ -204,7 +204,7 @@ def main() -> None:
                 "fm_mse": torch.zeros((), device=device),
                 "denoise_ce": torch.zeros((), device=device),
                 "tae_rec": torch.zeros((), device=device),
-                "tae_accuracy": torch.zeros((), device=device),
+                "tae_acc": torch.zeros((), device=device),
             }
             for micro in range(cfg.train.grad_accum_steps):
                 if distributed:
@@ -219,7 +219,7 @@ def main() -> None:
                 agg["denoise_ce"] = agg["denoise_ce"] + metrics["denoise_ce"] / cfg.train.grad_accum_steps
                 if cfg.loss.end_to_end:
                     agg["tae_rec"] = agg["tae_rec"] + metrics["tae_rec"] / cfg.train.grad_accum_steps
-                    agg["tae_accuracy"] = agg["tae_accuracy"] + metrics["tae_accuracy"] / cfg.train.grad_accum_steps
+                    agg["tae_acc"] = agg["tae_acc"] + metrics["tae_acc"] / cfg.train.grad_accum_steps
             lr = set_lr(optimizer, cfg.train.learning_rate, step, cfg.train.iterations, cfg.train.warmup_steps)
             scaler.step(optimizer)
             scaler.update()
@@ -236,7 +236,7 @@ def main() -> None:
                     event.update(
                         {
                             "tae_rec": float(sync_scalar(agg["tae_rec"].detach(), distributed).item()),
-                            "tae_accuracy": float(sync_scalar(agg["tae_accuracy"].detach(), distributed).item()),
+                            "tae_acc": float(sync_scalar(agg["tae_acc"].detach(), distributed).item()),
                         }
                     )
                 logger.log(event)
