@@ -5,12 +5,13 @@ import time
 from pathlib import Path
 
 import torch
+import torch.nn.functional as F
 
 from dlm.config import add_config_arg, load_config
-from dlm.data import build_loader
+from dlm.data import build_loader, finite_validation_pair_batches
 from dlm.modules import count_parameters
 from dlm.tae import build_tae
-from dlm.tokenizer import ce_to_bpb, cross_entropy_and_accuracy
+from dlm.tokenizer import cross_entropy_and_accuracy, token_byte_count
 from dlm.train_common import (
     JsonlLogger,
     autocast_context,
@@ -21,23 +22,53 @@ from dlm.train_common import (
     optimizer_for,
     set_lr,
     setup_runtime,
+    sum_across_ranks,
     sync_scalar,
     teardown_runtime,
 )
 
 
-def evaluate(model, loader, cfg, device, luts, distributed):
+def evaluate(model, cfg, device, luts, distributed, rank, world_size):
     model.eval()
+    totals = torch.zeros(4, device=device, dtype=torch.float64)
     with torch.inference_mode():
-        x, _ = loader.next_batch(cfg.train.val_batch_tokens, cfg.data.seq_len, 1)
-        with autocast_context(device, cfg.train.precision):
-            logits = model(x)
-            loss, acc = cross_entropy_and_accuracy(logits, x)
-        loss = sync_scalar(loss.detach(), distributed)
-        acc = sync_scalar(acc.detach(), distributed)
-        bpb = ce_to_bpb(loss, x, x, luts)
+        for prev_ids, input_ids in finite_validation_pair_batches(
+            cfg.data,
+            global_batch_tokens=cfg.train.val_batch_tokens,
+            seq_len=cfg.data.seq_len,
+            rank=rank,
+            world_size=world_size,
+            device=device,
+            seed=cfg.train.seed,
+        ):
+            with autocast_context(device, cfg.train.precision):
+                logits = model(input_ids)
+                ce_sum = F.cross_entropy(
+                    logits.reshape(-1, logits.size(-1)).float(),
+                    input_ids.reshape(-1),
+                    reduction="sum",
+                )
+            correct = (logits.argmax(dim=-1) == input_ids).sum()
+            if luts is not None:
+                bytes_sum = token_byte_count(prev_ids.reshape(-1), input_ids.reshape(-1), *luts).sum()
+            else:
+                bytes_sum = torch.zeros((), device=device)
+            totals += torch.stack(
+                [
+                    ce_sum.double(),
+                    torch.tensor(float(input_ids.numel()), device=device, dtype=torch.float64),
+                    correct.double(),
+                    bytes_sum.double(),
+                ]
+            )
+    totals = sum_across_ranks(totals, distributed)
+    ce_sum, token_count, correct, byte_count = totals.tolist()
+    if token_count <= 0:
+        raise RuntimeError("validation produced no usable tokens")
+    ce = ce_sum / token_count
+    bpb = ce_sum / torch.log(torch.tensor(2.0)).item() / byte_count if luts is not None and byte_count > 0 else None
     model.train()
-    return {"val_tae_ce": float(loss.item()), "val_tae_acc": float(acc.item()), "val_tae_bpb": bpb}
+    return {"val_tae_ce": float(ce), "val_tae_acc": float(correct / token_count), "val_tae_bpb": bpb}
 
 
 def main() -> None:
@@ -56,7 +87,6 @@ def main() -> None:
         optimizer = optimizer_for(base_model, cfg.train.learning_rate, cfg.train.weight_decay)
         scaler = grad_scaler_for(device, cfg.train.precision)
         train_loader = build_loader(cfg.data, split="train", rank=rank, world_size=world_size, device=device, seed=cfg.train.seed)
-        val_loader = build_loader(cfg.data, split="val", rank=rank, world_size=world_size, device=device, seed=cfg.train.seed)
         luts = build_bpb_luts(cfg, device)
 
         logger.log(
@@ -89,7 +119,7 @@ def main() -> None:
                 synced = sync_scalar(total_loss.detach(), distributed)
                 logger.log({"event": "train", "step": step, "loss": float(synced.item()), "lr": lr})
             if cfg.train.val_every > 0 and (step % cfg.train.val_every == 0 or step == cfg.train.iterations - 1):
-                metrics = evaluate(model, val_loader, cfg, device, luts, distributed)
+                metrics = evaluate(model, cfg, device, luts, distributed, rank, world_size)
                 metrics.update({"event": "val", "step": step})
                 logger.log(metrics)
             if rank == 0 and cfg.train.save_every > 0 and (step % cfg.train.save_every == 0 or step == cfg.train.iterations - 1):

@@ -160,11 +160,14 @@ def main() -> None:
 
     try:
         tae = build_tae(cfg.tae, cfg.data.vocab_size).to(device)
-        ckpt_path = Path(cfg.tae.checkpoint_path)
-        if ckpt_path.is_file():
-            load_tae_checkpoint(tae, str(ckpt_path), map_location=device)
-        elif not cfg.data.synthetic_tokens:
-            raise FileNotFoundError(f"TAE checkpoint not found: {ckpt_path}")
+        if cfg.tae.checkpoint_path is not None:
+            ckpt_path = Path(cfg.tae.checkpoint_path)
+            if ckpt_path.is_file():
+                load_tae_checkpoint(tae, str(ckpt_path), map_location=device)
+            elif not cfg.loss.end_to_end and not cfg.data.synthetic_tokens:
+                raise FileNotFoundError(f"TAE checkpoint not found: {ckpt_path}")
+        elif not cfg.loss.end_to_end and not cfg.data.synthetic_tokens:
+            raise ValueError("tae.checkpoint_path is required when loss.end_to_end is false")
         if not cfg.loss.end_to_end:
             tae.eval()
             for p in tae.parameters():
