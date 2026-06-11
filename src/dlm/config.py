@@ -27,6 +27,7 @@ class TAEConfig:
     num_heads: int = 8
     mlp_mult: int = 4
     rope_base: float = 10000.0
+    normalize_latent: bool = False
     checkpoint_path: str | None = "runs/tae/tae.pt"
 
 

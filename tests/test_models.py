@@ -28,6 +28,28 @@ def test_tae_variants_reconstruct_and_backprop():
         assert "tae_acc" in metrics
 
 
+def test_tae_latent_normalization_scales_to_sqrt_dim():
+    ids = torch.randint(0, 32, (2, 8))
+    configs = [
+        TAEConfig(variant="linear", latent_dim=16, normalize_latent=True),
+        TAEConfig(variant="mlp", latent_dim=16, hidden_dim=32, num_layers=2, normalize_latent=True),
+        TAEConfig(
+            variant="causal_transformer",
+            latent_dim=16,
+            hidden_dim=32,
+            num_layers=1,
+            num_heads=4,
+            mlp_mult=2,
+            normalize_latent=True,
+        ),
+    ]
+    expected = torch.full((2, 8), 16**0.5)
+    for cfg in configs:
+        model = build_tae(cfg, vocab_size=32)
+        latents = model.encode(ids)
+        assert torch.allclose(latents.norm(dim=-1), expected, atol=1e-5, rtol=1e-5)
+
+
 def test_velocity_variants_shape_and_backward():
     x_t = torch.randn(2, 8, 16)
     context = torch.randn(2, 8, 16)
