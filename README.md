@@ -6,7 +6,7 @@ Parameter Golf, but does not include an autoregressive trainer.
 
 ## Setup
 
-```powershell
+```
 conda activate torch
 pip install -r requirements.txt
 pip install -e .
@@ -20,7 +20,7 @@ smoke runs. Full training is intended for a CUDA node, for example 8xH100 with
 
 Download the Parameter Golf SP-1024 cached FineWeb export:
 
-```powershell
+```
 python -m dlm.download_data --variant sp1024 --train-shards 1
 ```
 
@@ -33,13 +33,13 @@ For remote GPU training, omit `--train-shards 1` or request more shards.
 
 ## Train A Token Autoencoder
 
-```powershell
+```
 python -m dlm.train_tae --config configs/tae_linear_sp1024.yaml
 ```
 
 ## Train A Flow Model
 
-```powershell
+```
 python -m dlm.train_flow --config configs/flow_mix_10m.yaml
 ```
 
@@ -55,7 +55,7 @@ torchrun --standalone --nproc_per_node=8 -m dlm.train_flow --config configs/flow
 
 ## CPU Smoke Tests
 
-```powershell
+```
 conda run -n torch pytest
 conda run -n torch python -m dlm.train_tae --config configs/smoke_tae_cpu.yaml
 conda run -n torch python -m dlm.train_flow --config configs/smoke_flow_cpu.yaml
@@ -82,7 +82,7 @@ logging:
 
 Install tracking extras when needed:
 
-```powershell
+```
 pip install -e ".[tracking]"
 ```
 
@@ -104,7 +104,7 @@ mauve:
 
 Install the extra dependency when needed:
 
-```powershell
+```
 pip install -e ".[mauve]"
 ```
 
