@@ -23,6 +23,7 @@ from dlm.train_common import (
     maybe_compile,
     maybe_wrap_ddp,
     optimizer_for,
+    save_limited_checkpoint,
     set_lr,
     setup_runtime,
     sum_across_ranks,
@@ -46,15 +47,18 @@ def flow_step(tae, model, input_ids, cfg):
     ce_loss, acc = cross_entropy_and_accuracy(logits, input_ids)
     loss = fm_loss + cfg.loss.latent_ce_weight * ce_loss
     if cfg.loss.end_to_end and cfg.loss.reconstruction_weight > 0:
-        rec_loss, _ = tae.reconstruction_loss(input_ids)
+        rec_loss, rec_metrics = tae.reconstruction_loss(input_ids)
         loss = loss + cfg.loss.reconstruction_weight * rec_loss
+        tae_acc = rec_metrics["tae_acc"]
     else:
         rec_loss = torch.zeros_like(loss)
+        tae_acc = torch.zeros_like(loss)
     return loss, {
         "fm_mse": fm_loss.detach(),
         "denoise_ce": ce_loss.detach(),
         "denoise_acc": acc.detach(),
         "tae_rec": rec_loss.detach(),
+        "tae_acc": tae_acc.detach(),
     }
 
 
@@ -196,7 +200,12 @@ def main() -> None:
         for step in range(cfg.train.iterations):
             optimizer.zero_grad(set_to_none=True)
             total_loss = torch.zeros((), device=device)
-            agg = {"fm_mse": torch.zeros((), device=device), "denoise_ce": torch.zeros((), device=device)}
+            agg = {
+                "fm_mse": torch.zeros((), device=device),
+                "denoise_ce": torch.zeros((), device=device),
+                "tae_rec": torch.zeros((), device=device),
+                "tae_accuracy": torch.zeros((), device=device),
+            }
             for micro in range(cfg.train.grad_accum_steps):
                 if distributed:
                     model.require_backward_grad_sync = micro == cfg.train.grad_accum_steps - 1
@@ -208,20 +217,29 @@ def main() -> None:
                 total_loss = total_loss + loss.detach()
                 agg["fm_mse"] = agg["fm_mse"] + metrics["fm_mse"] / cfg.train.grad_accum_steps
                 agg["denoise_ce"] = agg["denoise_ce"] + metrics["denoise_ce"] / cfg.train.grad_accum_steps
+                if cfg.loss.end_to_end:
+                    agg["tae_rec"] = agg["tae_rec"] + metrics["tae_rec"] / cfg.train.grad_accum_steps
+                    agg["tae_accuracy"] = agg["tae_accuracy"] + metrics["tae_accuracy"] / cfg.train.grad_accum_steps
             lr = set_lr(optimizer, cfg.train.learning_rate, step, cfg.train.iterations, cfg.train.warmup_steps)
             scaler.step(optimizer)
             scaler.update()
             if step % cfg.train.log_every == 0 or step == cfg.train.iterations - 1:
-                logger.log(
-                    {
-                        "event": "train",
-                        "step": step,
-                        "loss": float(sync_scalar(total_loss.detach(), distributed).item()),
-                        "fm_mse": float(sync_scalar(agg["fm_mse"].detach(), distributed).item()),
-                        "denoise_ce": float(sync_scalar(agg["denoise_ce"].detach(), distributed).item()),
-                        "lr": lr,
-                    }
-                )
+                event = {
+                    "event": "train",
+                    "step": step,
+                    "loss": float(sync_scalar(total_loss.detach(), distributed).item()),
+                    "fm_mse": float(sync_scalar(agg["fm_mse"].detach(), distributed).item()),
+                    "denoise_ce": float(sync_scalar(agg["denoise_ce"].detach(), distributed).item()),
+                    "lr": lr,
+                }
+                if cfg.loss.end_to_end:
+                    event.update(
+                        {
+                            "tae_rec": float(sync_scalar(agg["tae_rec"].detach(), distributed).item()),
+                            "tae_accuracy": float(sync_scalar(agg["tae_accuracy"].detach(), distributed).item()),
+                        }
+                    )
+                logger.log(event)
             if cfg.train.val_every > 0 and (step % cfg.train.val_every == 0 or step == cfg.train.iterations - 1):
                 metrics = evaluate(tae, model, cfg, device, luts, distributed, rank, world_size)
                 metrics.update(
@@ -237,16 +255,17 @@ def main() -> None:
                 logger.log(metrics)
                 maybe_log_sample(tae, model.module if hasattr(model, "module") else model, cfg, device, logger, rank)
             if rank == 0 and cfg.train.save_every > 0 and (step % cfg.train.save_every == 0 or step == cfg.train.iterations - 1):
-                run_dir = Path(cfg.train.run_dir)
-                run_dir.mkdir(parents=True, exist_ok=True)
-                torch.save(
+                save_limited_checkpoint(
                     {
                         "flow_model": flow_model.state_dict(),
                         "tae": tae.state_dict() if cfg.loss.end_to_end else None,
                         "config": cfg.flow_model.__dict__,
                         "step": step,
                     },
-                    run_dir / "flow.pt",
+                    run_dir=cfg.train.run_dir,
+                    prefix="flow",
+                    step=step,
+                    save_total_limit=cfg.train.save_total_limit,
                 )
         elapsed = time.perf_counter() - start
         logger.log({"event": "done_flow", "elapsed_seconds": round(elapsed, 3)})

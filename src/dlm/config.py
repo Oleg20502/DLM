@@ -27,6 +27,7 @@ class TAEConfig:
     num_heads: int = 8
     mlp_mult: int = 4
     rope_base: float = 10000.0
+    normalize_latent: bool = False
     checkpoint_path: str | None = "runs/tae/tae.pt"
 
 
@@ -66,6 +67,7 @@ class TrainConfig:
     log_every: int = 100
     val_every: int = 1000
     save_every: int = 1000
+    save_total_limit: int | None = 1
     precision: str = "bf16"
     compile: bool = False
     seed: int = 1337

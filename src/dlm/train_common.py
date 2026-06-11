@@ -304,3 +304,24 @@ def sum_across_ranks(value: torch.Tensor, distributed: bool) -> torch.Tensor:
     if distributed:
         dist.all_reduce(value, op=dist.ReduceOp.SUM)
     return value
+
+
+def save_limited_checkpoint(
+    payload: dict[str, Any],
+    *,
+    run_dir: str | Path,
+    prefix: str,
+    step: int,
+    save_total_limit: int | None,
+) -> Path:
+    if save_total_limit is not None and save_total_limit < 1:
+        raise ValueError("save_total_limit must be a positive integer or null")
+    ckpt_dir = ensure_run_dir(Path(run_dir) / "ckpt")
+    path = ckpt_dir / f"{prefix}_step_{step:08d}.pt"
+    torch.save(payload, path)
+    if save_total_limit is None:
+        return path
+    checkpoints = sorted(ckpt_dir.glob(f"{prefix}_step_*.pt"))
+    for stale in checkpoints[:-save_total_limit]:
+        stale.unlink()
+    return path
