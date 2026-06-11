@@ -23,6 +23,7 @@ from dlm.train_common import (
     maybe_compile,
     maybe_wrap_ddp,
     optimizer_for,
+    save_limited_checkpoint,
     set_lr,
     setup_runtime,
     sum_across_ranks,
@@ -254,16 +255,17 @@ def main() -> None:
                 logger.log(metrics)
                 maybe_log_sample(tae, model.module if hasattr(model, "module") else model, cfg, device, logger, rank)
             if rank == 0 and cfg.train.save_every > 0 and (step % cfg.train.save_every == 0 or step == cfg.train.iterations - 1):
-                run_dir = Path(cfg.train.run_dir)
-                run_dir.mkdir(parents=True, exist_ok=True)
-                torch.save(
+                save_limited_checkpoint(
                     {
                         "flow_model": flow_model.state_dict(),
                         "tae": tae.state_dict() if cfg.loss.end_to_end else None,
                         "config": cfg.flow_model.__dict__,
                         "step": step,
                     },
-                    run_dir / "flow.pt",
+                    run_dir=cfg.train.run_dir,
+                    prefix="flow",
+                    step=step,
+                    save_total_limit=cfg.train.save_total_limit,
                 )
         elapsed = time.perf_counter() - start
         logger.log({"event": "done_flow", "elapsed_seconds": round(elapsed, 3)})

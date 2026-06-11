@@ -67,6 +67,7 @@ class TrainConfig:
     log_every: int = 100
     val_every: int = 1000
     save_every: int = 1000
+    save_total_limit: int | None = 1
     precision: str = "bf16"
     compile: bool = False
     seed: int = 1337

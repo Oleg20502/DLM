@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import time
-from pathlib import Path
 
 import torch
 import torch.nn.functional as F
@@ -20,6 +19,7 @@ from dlm.train_common import (
     maybe_compile,
     maybe_wrap_ddp,
     optimizer_for,
+    save_limited_checkpoint,
     set_lr,
     setup_runtime,
     sum_across_ranks,
@@ -123,9 +123,13 @@ def main() -> None:
                 metrics.update({"event": "val", "step": step})
                 logger.log(metrics)
             if rank == 0 and cfg.train.save_every > 0 and (step % cfg.train.save_every == 0 or step == cfg.train.iterations - 1):
-                ckpt = Path(cfg.tae.checkpoint_path)
-                ckpt.parent.mkdir(parents=True, exist_ok=True)
-                torch.save({"model": base_model.state_dict(), "config": cfg.tae.__dict__, "step": step}, ckpt)
+                save_limited_checkpoint(
+                    {"model": base_model.state_dict(), "config": cfg.tae.__dict__, "step": step},
+                    run_dir=cfg.train.run_dir,
+                    prefix="tae",
+                    step=step,
+                    save_total_limit=cfg.train.save_total_limit,
+                )
         elapsed = time.perf_counter() - start
         logger.log({"event": "done_tae", "elapsed_seconds": round(elapsed, 3)})
     finally:
