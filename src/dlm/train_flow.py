@@ -38,7 +38,7 @@ def model_forward(model, x_t, latents, t):
 
 
 def flow_step(tae, model, input_ids, cfg):
-    latents = tae.encode(input_ids)
+    latents = tae.sample_latents(input_ids, cfg.tae.sigma_encoder)
     x_t, t, _, target = sample_flow_batch(latents, cfg.loss)
     pred = model_forward(model, x_t, latents, t)
     fm_loss = fm_mse_loss(pred, target)
@@ -47,7 +47,7 @@ def flow_step(tae, model, input_ids, cfg):
     ce_loss, acc = cross_entropy_and_accuracy(logits, input_ids)
     loss = fm_loss + cfg.loss.latent_ce_weight * ce_loss
     if cfg.loss.end_to_end and cfg.loss.reconstruction_weight > 0:
-        rec_loss, rec_metrics = tae.reconstruction_loss(input_ids)
+        rec_loss, rec_metrics = tae.reconstruction_loss(input_ids, cfg.tae.sigma_encoder)
         loss = loss + cfg.loss.reconstruction_weight * rec_loss
         tae_acc = rec_metrics["tae_acc"]
     else:
@@ -77,7 +77,7 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size):
             seed=cfg.train.seed,
         ):
             with autocast_context(device, cfg.train.precision):
-                latents = tae.encode(input_ids)
+                latents = tae.sample_latents(input_ids, cfg.tae.sigma_encoder)
                 x_t, t, _, target = sample_flow_batch(latents, cfg.loss)
                 pred = model_forward(model, x_t, latents, t)
                 x0_pred = prediction_to_x0(pred, x_t, t, cfg.loss.parameterization)
@@ -88,7 +88,7 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size):
                     reduction="sum",
                 )
                 if cfg.loss.end_to_end and cfg.loss.reconstruction_weight > 0:
-                    rec_logits = tae(input_ids)
+                    rec_logits = tae(input_ids, cfg.tae.sigma_encoder)
                     rec_sum = F.cross_entropy(
                         rec_logits.reshape(-1, rec_logits.size(-1)).float(),
                         input_ids.reshape(-1),

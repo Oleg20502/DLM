@@ -28,6 +28,28 @@ def test_tae_variants_reconstruct_and_backprop():
         assert "tae_acc" in metrics
 
 
+def test_tae_sigma_zero_reduces_to_clean_reconstruction():
+    torch.manual_seed(0)
+    ids = torch.randint(0, 32, (2, 8))
+    model = build_tae(TAEConfig(variant="mlp", latent_dim=16, hidden_dim=32, num_layers=2), vocab_size=32)
+    clean_logits = model.decode(model.encode(ids))
+    sampled_logits = model(ids, sigma_encoder=0.0)
+    clean_loss, _ = model.reconstruction_loss(ids, sigma_encoder=0.0)
+    sampled_loss, _ = model.reconstruction_loss(ids)
+    assert torch.allclose(clean_logits, sampled_logits)
+    assert torch.allclose(clean_loss, sampled_loss)
+
+
+def test_tae_positive_sigma_samples_noisy_latents():
+    torch.manual_seed(0)
+    ids = torch.randint(0, 32, (2, 8))
+    model = build_tae(TAEConfig(variant="mlp", latent_dim=16, hidden_dim=32, num_layers=2), vocab_size=32)
+    mean = model.encode(ids)
+    noisy = model.sample_latents(ids, sigma_encoder=0.25)
+    assert noisy.shape == mean.shape
+    assert not torch.allclose(noisy, mean)
+
+
 def test_tae_latent_normalization_scales_to_sqrt_dim():
     ids = torch.randint(0, 32, (2, 8))
     configs = [

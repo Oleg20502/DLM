@@ -12,6 +12,7 @@ tae:
   num_heads: 8
   mlp_mult: 4
   rope_base: 10000.0
+  sigma_encoder: 0.0
   checkpoint_path: runs/tae_causal_transformer_sp1024/tae.pt
 train:
   run_dir: runs/tae_causal_transformer_sp1024

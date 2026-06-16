@@ -9,6 +9,7 @@ tae:
   latent_dim: 256
   hidden_dim: 768
   num_layers: 3
+  sigma_encoder: 0.0
   checkpoint_path: runs/tae_mlp_sp1024/tae.pt
 flow_model:
   variant: two_stream_independent

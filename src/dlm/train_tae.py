@@ -42,7 +42,7 @@ def evaluate(model, cfg, device, luts, distributed, rank, world_size):
             seed=cfg.train.seed,
         ):
             with autocast_context(device, cfg.train.precision):
-                logits = model(input_ids)
+                logits = model(input_ids, cfg.tae.sigma_encoder)
                 ce_sum = F.cross_entropy(
                     logits.reshape(-1, logits.size(-1)).float(),
                     input_ids.reshape(-1),
@@ -107,7 +107,7 @@ def main() -> None:
                     model.require_backward_grad_sync = micro == cfg.train.grad_accum_steps - 1
                 x, _ = train_loader.next_batch(cfg.train.train_batch_tokens, cfg.data.seq_len, cfg.train.grad_accum_steps)
                 with autocast_context(device, cfg.train.precision):
-                    logits = model(x)
+                    logits = model(x, cfg.tae.sigma_encoder)
                     loss, _ = cross_entropy_and_accuracy(logits, x)
                     loss = loss / cfg.train.grad_accum_steps
                 scaler.scale(loss).backward()

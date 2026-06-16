@@ -9,6 +9,7 @@ tae:
   latent_dim: 16
   hidden_dim: 32
   num_layers: 2
+  sigma_encoder: 0.0
   checkpoint_path: runs/smoke_tae_cpu/tae.pt
 train:
   run_dir: runs/smoke_tae_cpu

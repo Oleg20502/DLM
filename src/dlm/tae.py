@@ -29,11 +29,19 @@ class TokenAutoencoder(nn.Module, ABC):
     def decode(self, latents: Tensor) -> Tensor:
         raise NotImplementedError
 
-    def forward(self, input_ids: Tensor) -> Tensor:
-        return self.decode(self.encode(input_ids))
+    def sample_latents_from_mean(self, latents: Tensor, sigma_encoder: float = 0.0) -> Tensor:
+        if sigma_encoder <= 0:
+            return latents
+        return latents + sigma_encoder * torch.randn_like(latents)
 
-    def reconstruction_loss(self, input_ids: Tensor) -> tuple[Tensor, dict[str, Tensor]]:
-        logits = self(input_ids)
+    def sample_latents(self, input_ids: Tensor, sigma_encoder: float = 0.0) -> Tensor:
+        return self.sample_latents_from_mean(self.encode(input_ids), sigma_encoder)
+
+    def forward(self, input_ids: Tensor, sigma_encoder: float = 0.0) -> Tensor:
+        return self.decode(self.sample_latents(input_ids, sigma_encoder))
+
+    def reconstruction_loss(self, input_ids: Tensor, sigma_encoder: float = 0.0) -> tuple[Tensor, dict[str, Tensor]]:
+        logits = self(input_ids, sigma_encoder)
         loss, acc = cross_entropy_and_accuracy(logits, input_ids)
         return loss, {"tae_ce": loss.detach(), "tae_acc": acc.detach()}
 
