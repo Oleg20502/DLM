@@ -60,7 +60,8 @@ class LossConfig:
 
 @dataclass
 class TrainConfig:
-    run_dir: str = "runs/default"
+    runs_dir: str = "runs"
+    run_dir: str | None = None
     iterations: int = 1000
     train_batch_tokens: int = 65536
     val_batch_tokens: int = 65536
@@ -86,13 +87,12 @@ class LoggingConfig:
     group: str | None = None
     tags: list[str] = field(default_factory=list)
     tensorboard_dir: str | None = None
+    # Wandb settings
     wandb_entity: str | None = None
     wandb_mode: str | None = None
+    # Trackio settings
     trackio_space_id: str | None = None
-    trackio_server_url: str | None = None
     trackio_auto_log_gpu: bool | None = None
-    clearml_project: str | None = None
-    clearml_task_name: str | None = None
 
 
 @dataclass

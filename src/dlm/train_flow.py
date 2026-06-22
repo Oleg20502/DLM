@@ -24,6 +24,7 @@ from dlm.train_common import (
     maybe_compile,
     maybe_wrap_ddp,
     optimizer_for,
+    resolve_run_dir,
     save_limited_checkpoint,
     set_lr,
     setup_runtime,
@@ -163,7 +164,8 @@ def main() -> None:
     cfg = load_config(args.config)
     validate_tae_noise_regime(cfg.tae.noise_regime)
     device, distributed, rank, world_size, local_rank = setup_runtime(cfg)
-    logger = JsonlLogger(cfg.train.run_dir, rank)
+    run_dir = resolve_run_dir(cfg)
+    logger = JsonlLogger(run_dir, rank)
     logger.write_config(cfg)
 
     try:
@@ -266,7 +268,7 @@ def main() -> None:
                         "config": cfg.flow_model.__dict__,
                         "step": step,
                     },
-                    run_dir=cfg.train.run_dir,
+                    run_dir=run_dir,
                     prefix="flow",
                     step=step,
                     save_total_limit=cfg.train.save_total_limit,

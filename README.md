@@ -66,19 +66,23 @@ conda run -n torch python -m dlm.train_flow --config configs/smoke_flow_cpu.yaml
 JSONL logging is enabled by default. Additional backends are optional and lazy-loaded:
 
 ```yaml
+train:
+  runs_dir: runs
+
 logging:
   backends: [jsonl, tensorboard, wandb, trackio, clearml]
   project: diffusion-looplm
   run_name: flow_mix_10m_seed1337
   group: flow_10m
-  tensorboard_dir: runs/tb/flow_mix_10m_seed1337
   wandb_entity: null
   wandb_mode: offline
   trackio_space_id: null
-  trackio_server_url: null
-  clearml_project: diffusion-looplm
-  clearml_task_name: flow_mix_10m_seed1337
 ```
+
+When `train.run_dir` is omitted, artifacts are written under
+`<train.runs_dir>/<logging.run_name>/`. TensorBoard defaults to that run
+directory's `tensorboard/` subdirectory. Set `train.run_dir` or
+`logging.tensorboard_dir` only when you need an explicit override.
 
 Install tracking extras when needed:
 
