@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import torch
 
-from dlm.config import FlowModelConfig, TAEConfig
+from dlm.config import ExperimentConfig, FlowModelConfig, TAEConfig
 from dlm.losses import flow_targets, prediction_to_x0, sample_flow_batch
 from dlm.modules import count_parameters
 from dlm.tae import build_tae
+from dlm.tae_noise import reconstruction_sigma
+from dlm.train_flow import flow_latents
 from dlm.velocity import build_velocity_model
 
 
@@ -48,6 +50,46 @@ def test_tae_positive_sigma_samples_noisy_latents():
     noisy = model.sample_latents(ids, sigma_encoder=0.25)
     assert noisy.shape == mean.shape
     assert not torch.allclose(noisy, mean)
+
+
+def test_noise_augmentation_uses_noise_for_training_reconstruction_only():
+    cfg = ExperimentConfig(
+        tae=TAEConfig(
+            variant="mlp",
+            latent_dim=16,
+            hidden_dim=32,
+            num_layers=2,
+            sigma_encoder=0.25,
+            noise_regime="noise_augmentation",
+        )
+    )
+    assert reconstruction_sigma(cfg, training=True) == 0.25
+    assert reconstruction_sigma(cfg, training=False) == 0.0
+
+    ids = torch.randint(0, 32, (2, 8))
+    model = build_tae(cfg.tae, vocab_size=32)
+    clean = model.encode(ids)
+    assert torch.allclose(flow_latents(model, ids, cfg, training=True), clean)
+    assert torch.allclose(flow_latents(model, ids, cfg, training=False), clean)
+
+
+def test_probabilistic_regime_noises_flow_latents_when_sigma_positive():
+    torch.manual_seed(0)
+    cfg = ExperimentConfig(
+        tae=TAEConfig(
+            variant="mlp",
+            latent_dim=16,
+            hidden_dim=32,
+            num_layers=2,
+            sigma_encoder=0.25,
+            noise_regime="probabilistic",
+        )
+    )
+    ids = torch.randint(0, 32, (2, 8))
+    model = build_tae(cfg.tae, vocab_size=32)
+    clean = model.encode(ids)
+    assert not torch.allclose(flow_latents(model, ids, cfg, training=True), clean)
+    assert not torch.allclose(flow_latents(model, ids, cfg, training=False), clean)
 
 
 def test_tae_latent_normalization_scales_to_sqrt_dim():

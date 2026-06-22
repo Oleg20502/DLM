@@ -6,10 +6,11 @@ import time
 import torch
 import torch.nn.functional as F
 
-from dlm.config import add_config_arg, load_config
+from dlm.config import add_config_arg, load_config, validate_tae_noise_regime
 from dlm.data import build_loader, finite_validation_pair_batches
 from dlm.modules import count_parameters
 from dlm.tae import build_tae
+from dlm.tae_noise import reconstruction_sigma
 from dlm.tokenizer import cross_entropy_and_accuracy, token_byte_count
 from dlm.train_common import (
     JsonlLogger,
@@ -42,7 +43,7 @@ def evaluate(model, cfg, device, luts, distributed, rank, world_size):
             seed=cfg.train.seed,
         ):
             with autocast_context(device, cfg.train.precision):
-                logits = model(input_ids, cfg.tae.sigma_encoder)
+                logits = model(input_ids, reconstruction_sigma(cfg, training=False))
                 ce_sum = F.cross_entropy(
                     logits.reshape(-1, logits.size(-1)).float(),
                     input_ids.reshape(-1),
@@ -76,6 +77,7 @@ def main() -> None:
     add_config_arg(parser)
     args = parser.parse_args()
     cfg = load_config(args.config)
+    validate_tae_noise_regime(cfg.tae.noise_regime)
     device, distributed, rank, world_size, local_rank = setup_runtime(cfg)
     logger = JsonlLogger(cfg.train.run_dir, rank)
     logger.write_config(cfg)
@@ -107,7 +109,7 @@ def main() -> None:
                     model.require_backward_grad_sync = micro == cfg.train.grad_accum_steps - 1
                 x, _ = train_loader.next_batch(cfg.train.train_batch_tokens, cfg.data.seq_len, cfg.train.grad_accum_steps)
                 with autocast_context(device, cfg.train.precision):
-                    logits = model(x, cfg.tae.sigma_encoder)
+                    logits = model(x, reconstruction_sigma(cfg, training=True))
                     loss, _ = cross_entropy_and_accuracy(logits, x)
                     loss = loss / cfg.train.grad_accum_steps
                 scaler.scale(loss).backward()

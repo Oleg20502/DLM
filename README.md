@@ -111,9 +111,11 @@ pip install -e ".[mauve]"
 ## Notes
 
 - Flow training defaults to a frozen, separately pretrained token autoencoder.
-- `tae.sigma_encoder` controls Gaussian encoder sampling during TAE reconstruction
-  training and end-to-end flow training: `x = e(y) + sigma_encoder * eps`.
-  The default `0.0` exactly recovers clean latent reconstruction.
+- `tae.sigma_encoder` controls Gaussian encoder noise: `x = e(y) +
+  sigma_encoder * eps`. `tae.noise_regime: probabilistic` samples noisy latents
+  anywhere the TAE latent is used. `tae.noise_regime: noise_augmentation` uses
+  noise only for reconstruction training regularization and keeps flow/eval
+  latents clean. The default sigma `0.0` recovers clean reconstruction.
 - Transformer TAE and flow models use RoPE attention positions, not learned
   position embeddings.
 - Transformer feed-forward blocks and tokenwise MLP TAE hidden layers use SwiGLU.

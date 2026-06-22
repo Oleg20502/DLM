@@ -7,13 +7,14 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 
-from dlm.config import add_config_arg, load_config
+from dlm.config import add_config_arg, load_config, validate_tae_noise_regime
 from dlm.data import build_loader, finite_validation_pair_batches
 from dlm.inference import sample_tokens
 from dlm.losses import fm_mse_loss, prediction_to_x0, sample_flow_batch
 from dlm.mauve_eval import compute_mauve_metric
 from dlm.modules import count_parameters
 from dlm.tae import build_tae, load_tae_checkpoint
+from dlm.tae_noise import reconstruction_sigma
 from dlm.tokenizer import cross_entropy_and_accuracy, token_byte_count
 from dlm.train_common import (
     JsonlLogger,
@@ -33,21 +34,23 @@ from dlm.train_common import (
 from dlm.velocity import build_velocity_model
 
 
-def model_forward(model, x_t, latents, t):
-    return model(x_t, latents, t)
+def flow_latents(tae, input_ids, cfg, *, training: bool):
+    if cfg.tae.noise_regime == "probabilistic":
+        return tae.sample_latents(input_ids, cfg.tae.sigma_encoder)
+    return tae.encode(input_ids)
 
 
 def flow_step(tae, model, input_ids, cfg):
-    latents = tae.sample_latents(input_ids, cfg.tae.sigma_encoder)
+    latents = flow_latents(tae, input_ids, cfg, training=True)
     x_t, t, _, target = sample_flow_batch(latents, cfg.loss)
-    pred = model_forward(model, x_t, latents, t)
+    pred = model(x_t, latents, t)
     fm_loss = fm_mse_loss(pred, target)
     x0_pred = prediction_to_x0(pred, x_t, t, cfg.loss.parameterization)
     logits = tae.decode(x0_pred)
     ce_loss, acc = cross_entropy_and_accuracy(logits, input_ids)
     loss = fm_loss + cfg.loss.latent_ce_weight * ce_loss
     if cfg.loss.end_to_end and cfg.loss.reconstruction_weight > 0:
-        rec_loss, rec_metrics = tae.reconstruction_loss(input_ids, cfg.tae.sigma_encoder)
+        rec_loss, rec_metrics = tae.reconstruction_loss(input_ids, reconstruction_sigma(cfg, training=True))
         loss = loss + cfg.loss.reconstruction_weight * rec_loss
         tae_acc = rec_metrics["tae_acc"]
     else:
@@ -77,9 +80,9 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size):
             seed=cfg.train.seed,
         ):
             with autocast_context(device, cfg.train.precision):
-                latents = tae.sample_latents(input_ids, cfg.tae.sigma_encoder)
+                latents = flow_latents(tae, input_ids, cfg, training=False)
                 x_t, t, _, target = sample_flow_batch(latents, cfg.loss)
-                pred = model_forward(model, x_t, latents, t)
+                pred = model(x_t, latents, t)
                 x0_pred = prediction_to_x0(pred, x_t, t, cfg.loss.parameterization)
                 logits = tae.decode(x0_pred)
                 ce_sum = F.cross_entropy(
@@ -88,7 +91,7 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size):
                     reduction="sum",
                 )
                 if cfg.loss.end_to_end and cfg.loss.reconstruction_weight > 0:
-                    rec_logits = tae(input_ids, cfg.tae.sigma_encoder)
+                    rec_logits = tae(input_ids, reconstruction_sigma(cfg, training=False))
                     rec_sum = F.cross_entropy(
                         rec_logits.reshape(-1, rec_logits.size(-1)).float(),
                         input_ids.reshape(-1),
@@ -158,6 +161,7 @@ def main() -> None:
     add_config_arg(parser)
     args = parser.parse_args()
     cfg = load_config(args.config)
+    validate_tae_noise_regime(cfg.tae.noise_regime)
     device, distributed, rank, world_size, local_rank = setup_runtime(cfg)
     logger = JsonlLogger(cfg.train.run_dir, rank)
     logger.write_config(cfg)
