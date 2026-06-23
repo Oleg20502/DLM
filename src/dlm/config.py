@@ -7,6 +7,8 @@ from typing import Any, TypeVar, get_args, get_origin, get_type_hints
 
 import yaml
 
+TAE_NOISE_REGIMES = frozenset({"probabilistic", "noise_augmentation"})
+
 
 @dataclass
 class DataConfig:
@@ -28,6 +30,8 @@ class TAEConfig:
     mlp_mult: int = 4
     rope_base: float = 10000.0
     normalize_latent: bool = False
+    sigma_encoder: float = 0.0
+    noise_regime: str = "probabilistic"
     checkpoint_path: str | None = "runs/tae/tae.pt"
 
 
@@ -178,3 +182,9 @@ def asdict_shallow(obj: Any) -> dict[str, Any]:
 
 def add_config_arg(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--config", type=str, required=True, help="Path to a YAML experiment config.")
+
+
+def validate_tae_noise_regime(noise_regime: str) -> None:
+    if noise_regime not in TAE_NOISE_REGIMES:
+        allowed = ", ".join(sorted(TAE_NOISE_REGIMES))
+        raise ValueError(f"unknown tae.noise_regime {noise_regime!r}; expected one of: {allowed}")

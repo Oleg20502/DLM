@@ -9,6 +9,8 @@ tae:
   latent_dim: 16
   hidden_dim: 32
   num_layers: 2
+  sigma_encoder: 0.0
+  noise_regime: probabilistic
   checkpoint_path: runs/smoke_tae_cpu/tae.pt
 flow_model:
   variant: target_mixing
