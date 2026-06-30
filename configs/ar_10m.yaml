@@ -15,7 +15,7 @@ ar_model:
   rope_base: 10000.0
   tie_embeddings: true
 train:
-  run_dir: runs/ar_10m
+  run_dir: runs
   iterations: 20000
   train_batch_tokens: 524288
   val_batch_tokens: 524288
@@ -29,10 +29,17 @@ train:
   precision: bf16
   compile: true
   seed: 1337
+logging:
+  backends: [jsonl, clearml]
+  project: diffusion-looplm
+  run_name: ar_10m
+  tensorboard_dir: null
+  wandb_entity: null
+  wandb_mode: offline
 mauve:
   enabled: true
   num_samples: 128
-  batch_size: 4
+  batch_size: 512
   prompt_tokens: 32
   continuation_tokens: 64
   max_text_length: 256
@@ -42,11 +49,11 @@ gen_eval:
   enabled: true
   gen_ppl: true
   ppl_model_name: gpt2-large
-  ppl_batch_size: 8
+  ppl_batch_size: 512
   ppl_max_length: 256
   device_id: -1
   unigram_entropy: true
 inference:
   temperature: 1.0
-  max_new_tokens: 64
+  max_new_tokens: 256
   seed: 1337
