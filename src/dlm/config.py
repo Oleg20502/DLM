@@ -124,12 +124,36 @@ class MauveConfig:
 
 
 @dataclass
+class GenEvalConfig:
+    """Generation-quality eval metrics computed on model samples.
+
+    Reuses the MAUVE sampling parameters (num_samples, prompt_tokens,
+    continuation_tokens, batch_size, seed) so that generation happens only
+    once per validation step regardless of which metrics are enabled.
+    """
+
+    enabled: bool = False
+    # Reference-LM (Generative) perplexity of the generated continuations under
+    # a frozen pretrained LM (GPT-2 Large by default).
+    gen_ppl: bool = True
+    ppl_model_name: str = "gpt2-large"
+    ppl_batch_size: int = 8
+    ppl_max_length: int = 256
+    # -1 means "use the training device" (cuda if available else cpu).
+    device_id: int = -1
+    # Unigram (token-level) Shannon entropy of the generated continuations as a
+    # cheap diversity estimate. Reported in nats.
+    unigram_entropy: bool = True
+
+
+@dataclass
 class InferenceConfig:
     ode_method: str = "midpoint"
     ode_steps: int = 32
     temperature: float = 1.0
     max_new_tokens: int = 64
     seed: int = 1337
+
 
 
 @dataclass
@@ -141,7 +165,9 @@ class ExperimentConfig:
     train: TrainConfig = field(default_factory=TrainConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     mauve: MauveConfig = field(default_factory=MauveConfig)
+    gen_eval: GenEvalConfig = field(default_factory=GenEvalConfig)
     inference: InferenceConfig = field(default_factory=InferenceConfig)
+
 
 
 T = TypeVar("T")
@@ -181,8 +207,10 @@ def load_config(path: str | Path) -> ExperimentConfig:
         train=_coerce_dataclass(TrainConfig, raw.get("train")),
         logging=_coerce_dataclass(LoggingConfig, raw.get("logging")),
         mauve=_coerce_dataclass(MauveConfig, raw.get("mauve")),
+        gen_eval=_coerce_dataclass(GenEvalConfig, raw.get("gen_eval")),
         inference=_coerce_dataclass(InferenceConfig, raw.get("inference")),
     )
+
 
 
 def asdict_shallow(obj: Any) -> dict[str, Any]:

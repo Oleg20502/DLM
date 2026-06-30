@@ -12,8 +12,9 @@ from dlm.data import build_loader, finite_validation_pair_batches
 from dlm.inference import sample_tokens
 from dlm.losses import fm_mse_loss, prediction_to_x0, sample_flow_batch, vicreg_loss
 
-from dlm.mauve_eval import compute_mauve_metric
+from dlm.gen_eval import compute_generation_metrics
 from dlm.modules import count_parameters
+
 from dlm.tae import build_tae, load_tae_checkpoint
 from dlm.tae_noise import reconstruction_sigma
 from dlm.tokenizer import cross_entropy_and_accuracy, token_byte_count
@@ -123,8 +124,10 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_t
     if ema_tae is not None:
         ema_tae.eval()
     model.eval()
-    totals = torch.zeros(7, device=device, dtype=torch.float64)
+    eval_tae = cfg.loss.end_to_end
+    totals = torch.zeros(8, device=device, dtype=torch.float64)
     with torch.inference_mode():
+
         for prev_ids, input_ids in finite_validation_pair_batches(
             cfg.data,
             global_batch_tokens=cfg.train.val_batch_tokens,
@@ -146,15 +149,19 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_t
                     input_ids.reshape(-1),
                     reduction="sum",
                 )
-                if cfg.loss.end_to_end and cfg.loss.reconstruction_weight > 0:
+                if eval_tae:
+                    # In the end-to-end regime the TAE is trainable, so monitor
+                    # its standalone reconstruction quality (CE + accuracy).
                     rec_logits = tae(input_ids, reconstruction_sigma(cfg, training=False))
                     rec_sum = F.cross_entropy(
                         rec_logits.reshape(-1, rec_logits.size(-1)).float(),
                         input_ids.reshape(-1),
                         reduction="sum",
                     )
+                    rec_correct = (rec_logits.argmax(dim=-1) == input_ids).sum()
                 else:
                     rec_sum = torch.zeros((), device=device)
+                    rec_correct = torch.zeros((), device=device)
             fm_sum = (pred.float() - target.float()).square().sum()
             correct = (logits.argmax(dim=-1) == input_ids).sum()
             if luts is not None:
@@ -170,10 +177,11 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_t
                     correct.double(),
                     bytes_sum.double(),
                     rec_sum.double(),
+                    rec_correct.double(),
                 ]
             )
     totals = sum_across_ranks(totals, distributed)
-    fm_sum, fm_count, ce_sum, token_count, correct, byte_count, rec_sum = totals.tolist()
+    fm_sum, fm_count, ce_sum, token_count, correct, byte_count, rec_sum, rec_correct = totals.tolist()
     if token_count <= 0 or fm_count <= 0:
         raise RuntimeError("validation produced no usable tokens")
     fm = fm_sum / fm_count
@@ -185,7 +193,7 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_t
     bpb = ce_sum / torch.log(torch.tensor(2.0)).item() / byte_count if luts is not None and byte_count > 0 else None
     tae.train(cfg.loss.end_to_end)
     model.train()
-    return {
+    metrics = {
         "val_loss": float(loss),
         "val_fm_mse": float(fm),
         "val_denoise_ce": float(ce),
@@ -194,6 +202,12 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_t
         "val_tokens": int(token_count),
         "val_bytes": int(byte_count) if luts is not None else None,
     }
+    if eval_tae:
+        # TAE reconstruction CE (val_tae_rec) and token accuracy (val_tae_acc).
+        metrics["val_tae_rec"] = float(rec)
+        metrics["val_tae_acc"] = float(rec_correct / token_count)
+    return metrics
+
 
 
 def maybe_log_sample(tae, model, cfg, device, logger, rank):
@@ -324,7 +338,7 @@ def main() -> None:
                 metrics = evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_tae=ema_tae)
 
                 metrics.update(
-                    compute_mauve_metric(
+                    compute_generation_metrics(
                         tae,
                         model.module if hasattr(model, "module") else model,
                         cfg,
@@ -332,6 +346,7 @@ def main() -> None:
                         rank=rank,
                     )
                 )
+
                 metrics.update({"event": "val", "step": step})
                 logger.log(metrics)
                 maybe_log_sample(tae, model.module if hasattr(model, "module") else model, cfg, device, logger, rank)
