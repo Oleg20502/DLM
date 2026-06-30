@@ -29,6 +29,11 @@ loss:
   stopgrad_noised_latent: true
   ema_encoder_target: true
   ema_decay: 0.9
+  vicreg_weight: 0.1
+  vicreg_var_coeff: 1.0
+  vicreg_cov_coeff: 1.0
+  vicreg_var_gamma: 1.0
+
 train:
   run_dir: runs/smoke_flow_ema_cpu
   iterations: 3

@@ -34,6 +34,14 @@ loss:
   # so the online encoder is shaped only by reconstruction (+ optional latent CE).
   ema_encoder_target: true
   ema_decay: 0.999
+  # D3 (optional anti-collapse): set vicreg_weight > 0 to enable a VICReg-style
+  # variance + covariance regularizer on the online clean latents. ~0.1-1.0 is a
+  # reasonable starting range. Disabled by default.
+  vicreg_weight: 0.0
+  vicreg_var_coeff: 1.0
+  vicreg_cov_coeff: 1.0
+  vicreg_var_gamma: 1.0
+
 
 train:
   run_dir: runs

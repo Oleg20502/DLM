@@ -62,6 +62,15 @@ class LossConfig:
     # collapse feedback loop. Only active when end_to_end is True.
     ema_encoder_target: bool = False
     ema_decay: float = 0.999
+    # D3: optional VICReg-style anti-collapse regularizer on the online encoder's
+    # clean latents (variance hinge + off-diagonal covariance penalty). Disabled
+    # when vicreg_weight == 0. Only active when end_to_end is True (encoder must
+    # be trainable for the regularizer to have any effect).
+    vicreg_weight: float = 0.0
+    vicreg_var_coeff: float = 1.0
+    vicreg_cov_coeff: float = 1.0
+    vicreg_var_gamma: float = 1.0
+
 
 
 @dataclass

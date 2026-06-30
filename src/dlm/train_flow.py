@@ -10,7 +10,8 @@ import torch.nn.functional as F
 from dlm.config import add_config_arg, load_config, validate_tae_noise_regime
 from dlm.data import build_loader, finite_validation_pair_batches
 from dlm.inference import sample_tokens
-from dlm.losses import fm_mse_loss, prediction_to_x0, sample_flow_batch
+from dlm.losses import fm_mse_loss, prediction_to_x0, sample_flow_batch, vicreg_loss
+
 from dlm.mauve_eval import compute_mauve_metric
 from dlm.modules import count_parameters
 from dlm.tae import build_tae, load_tae_checkpoint
@@ -44,6 +45,12 @@ def flow_latents(tae, input_ids, cfg, *, training: bool):
 def use_ema_target(cfg) -> bool:
     """D4 is only meaningful when the online encoder is actually trainable."""
     return cfg.loss.end_to_end and cfg.loss.ema_encoder_target
+
+
+def use_vicreg(cfg) -> bool:
+    """D3 only has an effect when the online encoder is trainable."""
+    return cfg.loss.end_to_end and cfg.loss.vicreg_weight > 0
+
 
 
 @torch.no_grad()
@@ -87,13 +94,28 @@ def flow_step(tae, model, input_ids, cfg, ema_tae=None):
     else:
         rec_loss = torch.zeros_like(loss)
         tae_acc = torch.zeros_like(loss)
+    if use_vicreg(cfg):
+        # D3: regularize the *online* clean latents (with gradient) so the
+        # encoder cannot collapse the latent space under FM/reconstruction.
+        online_latents = tae.encode(input_ids)
+        vicreg = vicreg_loss(
+            online_latents,
+            var_coeff=cfg.loss.vicreg_var_coeff,
+            cov_coeff=cfg.loss.vicreg_cov_coeff,
+            gamma=cfg.loss.vicreg_var_gamma,
+        )
+        loss = loss + cfg.loss.vicreg_weight * vicreg
+    else:
+        vicreg = torch.zeros_like(loss)
     return loss, {
         "fm_mse": fm_loss.detach(),
         "denoise_ce": ce_loss.detach(),
         "denoise_acc": acc.detach(),
         "tae_rec": rec_loss.detach(),
         "tae_acc": tae_acc.detach(),
+        "vicreg": vicreg.detach(),
     }
+
 
 
 def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_tae=None):
@@ -252,7 +274,9 @@ def main() -> None:
                 "denoise_ce": torch.zeros((), device=device),
                 "tae_rec": torch.zeros((), device=device),
                 "tae_acc": torch.zeros((), device=device),
+                "vicreg": torch.zeros((), device=device),
             }
+
             for micro in range(cfg.train.grad_accum_steps):
                 if distributed:
                     model.require_backward_grad_sync = micro == cfg.train.grad_accum_steps - 1
@@ -268,6 +292,8 @@ def main() -> None:
                 if cfg.loss.end_to_end:
                     agg["tae_rec"] = agg["tae_rec"] + metrics["tae_rec"] / cfg.train.grad_accum_steps
                     agg["tae_acc"] = agg["tae_acc"] + metrics["tae_acc"] / cfg.train.grad_accum_steps
+                    agg["vicreg"] = agg["vicreg"] + metrics["vicreg"] / cfg.train.grad_accum_steps
+
             lr = set_lr(optimizer, cfg.train.learning_rate, step, cfg.train.iterations, cfg.train.warmup_steps)
             scaler.step(optimizer)
             scaler.update()
@@ -290,6 +316,9 @@ def main() -> None:
                             "tae_acc": float(sync_scalar(agg["tae_acc"].detach(), distributed).item()),
                         }
                     )
+                    if use_vicreg(cfg):
+                        event["vicreg"] = float(sync_scalar(agg["vicreg"].detach(), distributed).item())
+
                 logger.log(event)
             if cfg.train.val_every > 0 and (step % cfg.train.val_every == 0 or step == cfg.train.iterations - 1):
                 metrics = evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_tae=ema_tae)
