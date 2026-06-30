@@ -161,6 +161,7 @@ class JsonlLogger:
                     "name": self._run_name(),
                     "group": logging_cfg.group,
                     "config": config,
+                    "tags": logging_cfg.tags or None,
                     "space_id": logging_cfg.trackio_space_id,
                     "auto_log_gpu": logging_cfg.trackio_auto_log_gpu,
                 }

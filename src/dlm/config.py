@@ -56,6 +56,12 @@ class LossConfig:
     latent_ce_weight: float = 0.0
     end_to_end: bool = False
     stopgrad_noised_latent: bool = True
+    # D4: use an EMA copy of the TAE encoder to produce the FM target/context
+    # latents (no gradient), so the online encoder is shaped only by the
+    # reconstruction (and optional latent-CE) loss. Breaks the FM->encoder
+    # collapse feedback loop. Only active when end_to_end is True.
+    ema_encoder_target: bool = False
+    ema_decay: float = 0.999
 
 
 @dataclass
@@ -84,8 +90,8 @@ class LoggingConfig:
     backends: list[str] = field(default_factory=lambda: ["jsonl"])
     project: str = "diffusion-looplm"
     run_name: str | None = None
-    group: str | None = None
-    tags: list[str] = field(default_factory=list)
+    group: str | None = None  # for wandb and trackio
+    tags: list[str] = field(default_factory=list) # for wandb and trackio
     tensorboard_dir: str | None = None
     # Wandb settings
     wandb_entity: str | None = None

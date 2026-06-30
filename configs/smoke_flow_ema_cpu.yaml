@@ -1,0 +1,52 @@
+data:
+  data_path: ""
+  tokenizer_path: ""
+  vocab_size: 32
+  seq_len: 16
+  synthetic_tokens: true
+tae:
+  variant: mlp
+  latent_dim: 16
+  hidden_dim: 32
+  num_layers: 2
+  normalize_latent: true
+  sigma_encoder: 0.1
+  noise_regime: noise_augmentation
+  checkpoint_path: null
+flow_model:
+  variant: target_mixing
+  latent_dim: 16
+  model_dim: 32
+  num_layers: 2
+  num_heads: 4
+  mlp_mult: 2
+  time_dim: 32
+loss:
+  parameterization: velocity
+  reconstruction_weight: 1.0
+  latent_ce_weight: 0.0
+  end_to_end: true
+  stopgrad_noised_latent: true
+  ema_encoder_target: true
+  ema_decay: 0.9
+train:
+  run_dir: runs/smoke_flow_ema_cpu
+  iterations: 3
+  train_batch_tokens: 64
+  val_batch_tokens: 64
+  learning_rate: 0.001
+  weight_decay: 0.0
+  warmup_steps: 0
+  grad_accum_steps: 1
+  log_every: 1
+  val_every: 2
+  save_every: 3
+  precision: fp32
+  compile: false
+  seed: 123
+inference:
+  ode_method: euler
+  ode_steps: 4
+  temperature: 1.0
+  max_new_tokens: 8
+  seed: 123

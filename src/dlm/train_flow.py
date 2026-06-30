@@ -41,10 +41,40 @@ def flow_latents(tae, input_ids, cfg, *, training: bool):
     return tae.encode(input_ids)
 
 
-def flow_step(tae, model, input_ids, cfg):
-    latents = flow_latents(tae, input_ids, cfg, training=True)
+def use_ema_target(cfg) -> bool:
+    """D4 is only meaningful when the online encoder is actually trainable."""
+    return cfg.loss.end_to_end and cfg.loss.ema_encoder_target
+
+
+@torch.no_grad()
+def update_ema(ema_tae, tae, decay: float) -> None:
+    """In-place EMA update of ema_tae towards the online tae parameters."""
+    ema_params = dict(ema_tae.named_parameters())
+    for name, param in tae.named_parameters():
+        ema_params[name].mul_(decay).add_(param.detach(), alpha=1.0 - decay)
+    ema_buffers = dict(ema_tae.named_buffers())
+    for name, buf in tae.named_buffers():
+        ema_buffers[name].copy_(buf)
+
+
+def fm_target_latents(tae, ema_tae, input_ids, cfg, *, training: bool):
+    """Latents used to build the FM target/context.
+
+    With D4 enabled these come from the (frozen) EMA encoder under no_grad, so
+    no FM gradient reaches the online encoder; otherwise they come from the
+    online encoder as before.
+    """
+    if ema_tae is not None:
+        with torch.no_grad():
+            return flow_latents(ema_tae, input_ids, cfg, training=training)
+    return flow_latents(tae, input_ids, cfg, training=training)
+
+
+def flow_step(tae, model, input_ids, cfg, ema_tae=None):
+    latents = fm_target_latents(tae, ema_tae, input_ids, cfg, training=True)
     x_t, t, _, target = sample_flow_batch(latents, cfg.loss)
     pred = model(x_t, latents, t)
+
     fm_loss = fm_mse_loss(pred, target)
     x0_pred = prediction_to_x0(pred, x_t, t, cfg.loss.parameterization)
     logits = tae.decode(x0_pred)
@@ -66,8 +96,10 @@ def flow_step(tae, model, input_ids, cfg):
     }
 
 
-def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size):
+def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_tae=None):
     tae.eval()
+    if ema_tae is not None:
+        ema_tae.eval()
     model.eval()
     totals = torch.zeros(7, device=device, dtype=torch.float64)
     with torch.inference_mode():
@@ -81,7 +113,8 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size):
             seed=cfg.train.seed,
         ):
             with autocast_context(device, cfg.train.precision):
-                latents = flow_latents(tae, input_ids, cfg, training=False)
+                latents = flow_latents(ema_tae if ema_tae is not None else tae, input_ids, cfg, training=False)
+
                 x_t, t, _, target = sample_flow_batch(latents, cfg.loss)
                 pred = model(x_t, latents, t)
                 x0_pred = prediction_to_x0(pred, x_t, t, cfg.loss.parameterization)
@@ -182,7 +215,15 @@ def main() -> None:
             tae.eval()
             for p in tae.parameters():
                 p.requires_grad_(False)
+        ema_tae = None
+        if use_ema_target(cfg):
+            ema_tae = build_tae(cfg.tae, cfg.data.vocab_size).to(device)
+            ema_tae.load_state_dict(tae.state_dict())
+            ema_tae.eval()
+            for p in ema_tae.parameters():
+                p.requires_grad_(False)
         flow_model = build_velocity_model(cfg.flow_model).to(device)
+
         base_trainable = torch.nn.ModuleList([flow_model] + ([tae] if cfg.loss.end_to_end else []))
         trainable_for_optim = base_trainable
         compiled_flow = maybe_compile(flow_model, cfg.train.compile, device)
@@ -217,9 +258,10 @@ def main() -> None:
                     model.require_backward_grad_sync = micro == cfg.train.grad_accum_steps - 1
                 x, _ = train_loader.next_batch(cfg.train.train_batch_tokens, cfg.data.seq_len, cfg.train.grad_accum_steps)
                 with autocast_context(device, cfg.train.precision):
-                    loss, metrics = flow_step(tae, model, x, cfg)
+                    loss, metrics = flow_step(tae, model, x, cfg, ema_tae=ema_tae)
                     loss = loss / cfg.train.grad_accum_steps
                 scaler.scale(loss).backward()
+
                 total_loss = total_loss + loss.detach()
                 agg["fm_mse"] = agg["fm_mse"] + metrics["fm_mse"] / cfg.train.grad_accum_steps
                 agg["denoise_ce"] = agg["denoise_ce"] + metrics["denoise_ce"] / cfg.train.grad_accum_steps
@@ -229,7 +271,10 @@ def main() -> None:
             lr = set_lr(optimizer, cfg.train.learning_rate, step, cfg.train.iterations, cfg.train.warmup_steps)
             scaler.step(optimizer)
             scaler.update()
+            if ema_tae is not None:
+                update_ema(ema_tae, tae, cfg.loss.ema_decay)
             if step % cfg.train.log_every == 0 or step == cfg.train.iterations - 1:
+
                 event = {
                     "event": "train",
                     "step": step,
@@ -247,7 +292,8 @@ def main() -> None:
                     )
                 logger.log(event)
             if cfg.train.val_every > 0 and (step % cfg.train.val_every == 0 or step == cfg.train.iterations - 1):
-                metrics = evaluate(tae, model, cfg, device, luts, distributed, rank, world_size)
+                metrics = evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_tae=ema_tae)
+
                 metrics.update(
                     compute_mauve_metric(
                         tae,
@@ -265,12 +311,14 @@ def main() -> None:
                     {
                         "flow_model": flow_model.state_dict(),
                         "tae": tae.state_dict() if cfg.loss.end_to_end else None,
+                        "ema_tae": ema_tae.state_dict() if ema_tae is not None else None,
                         "config": cfg.flow_model.__dict__,
                         "step": step,
                     },
                     run_dir=run_dir,
                     prefix="flow",
                     step=step,
+
                     save_total_limit=cfg.train.save_total_limit,
                 )
         elapsed = time.perf_counter() - start
