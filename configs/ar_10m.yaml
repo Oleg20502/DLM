@@ -1,0 +1,52 @@
+# Standard autoregressive transformer baseline (~10M params) for comparison
+# against the diffusion/flow-matching LM (e.g. configs/flow_mix_10m.yaml).
+# Trains a plain causal LM on the SP-1024 token vocabulary with next-token CE.
+data:
+  data_path: data/datasets/fineweb10B_sp1024
+  tokenizer_path: data/tokenizers/fineweb_1024_bpe.model
+  vocab_size: 1024
+  seq_len: 1024
+  train_shards: 80
+ar_model:
+  model_dim: 256
+  num_layers: 12
+  num_heads: 8
+  mlp_mult: 4
+  rope_base: 10000.0
+  tie_embeddings: true
+train:
+  run_dir: runs/ar_10m
+  iterations: 20000
+  train_batch_tokens: 524288
+  val_batch_tokens: 524288
+  learning_rate: 0.0006
+  weight_decay: 0.01
+  warmup_steps: 200
+  grad_accum_steps: 1
+  log_every: 100
+  val_every: 1000
+  save_every: 1000
+  precision: bf16
+  compile: true
+  seed: 1337
+mauve:
+  enabled: true
+  num_samples: 128
+  batch_size: 4
+  prompt_tokens: 32
+  continuation_tokens: 64
+  max_text_length: 256
+  featurize_model_name: gpt2-large
+  device_id: 0
+gen_eval:
+  enabled: true
+  gen_ppl: true
+  ppl_model_name: gpt2-large
+  ppl_batch_size: 8
+  ppl_max_length: 256
+  device_id: -1
+  unigram_entropy: true
+inference:
+  temperature: 1.0
+  max_new_tokens: 64
+  seed: 1337

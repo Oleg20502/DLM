@@ -1,18 +1,21 @@
-"""Generation-quality eval metrics for the flow language model.
+"""Generation-quality eval metrics for the flow and autoregressive models.
 
 These metrics are computed on model-generated continuations during validation:
 
 * **Generative perplexity (Gen. PPL)** -- a.k.a. *Reference-LM perplexity*: the
   perplexity of the generated text under a frozen, much larger pretrained LM
   (GPT-2 Large by default). Lower is more fluent.
+* **MAUVE** -- distributional similarity between generated and reference text.
 * **Unigram entropy** -- the Shannon entropy (in nats) of the empirical unigram
   distribution over the generated tokens. A cheap diversity estimate; higher
   means the model spreads probability over more distinct tokens (less
   degenerate/repetitive).
 
-Generation itself is shared with the MAUVE evaluation via
-:func:`dlm.mauve_eval.build_mauve_texts`, so enabling several metrics only costs
-a single generation pass per validation step.
+Generation is shared between models via
+:func:`dlm.mauve_eval.build_generation_texts`, so enabling several metrics only
+costs a single generation pass per validation step. The metric *scoring* in
+:func:`score_generation_texts` is model-agnostic, so the flow/diffusion model and
+the autoregressive baseline report identical metric keys.
 """
 
 from __future__ import annotations
@@ -24,8 +27,8 @@ from typing import Iterable
 
 import torch
 
-from dlm.config import ExperimentConfig
-from dlm.mauve_eval import build_mauve_texts, score_mauve
+from dlm.config import ExperimentConfig, InferenceConfig
+from dlm.mauve_eval import build_generation_texts, build_mauve_texts, score_mauve
 from dlm.tae import TokenAutoencoder
 from dlm.velocity import VelocityModel
 
@@ -139,6 +142,41 @@ def reference_lm_perplexity(
     }
 
 
+def score_generation_texts(
+    p_text: list[str],
+    q_text: list[str],
+    q_tokens: list[list[int]],
+    cfg: ExperimentConfig,
+    device: torch.device,
+) -> dict[str, float | int | None]:
+    """Compute all enabled generation-quality metrics from generated texts.
+
+    Model-agnostic: shared by the flow/diffusion model and the AR baseline so
+    both emit the same metric keys (``val_mauve``, ``val_gen_ppl``,
+    ``val_unigram_entropy``, ...).
+    """
+    metrics: dict[str, float | int | None] = {}
+    if cfg.mauve.enabled:
+        metrics.update(score_mauve(p_text, q_text, cfg))
+    if cfg.gen_eval.enabled:
+        if cfg.gen_eval.unigram_entropy:
+            entropy, num_tokens, num_unique = unigram_entropy(q_tokens)
+            metrics["val_unigram_entropy"] = float(entropy) if num_tokens > 0 else None
+            metrics["val_unigram_unique"] = int(num_unique)
+        if cfg.gen_eval.gen_ppl:
+            ppl_device = _resolve_ppl_device(cfg.gen_eval.device_id, device)
+            metrics.update(
+                reference_lm_perplexity(
+                    q_text,
+                    model_name=cfg.gen_eval.ppl_model_name,
+                    device=ppl_device,
+                    batch_size=cfg.gen_eval.ppl_batch_size,
+                    max_length=cfg.gen_eval.ppl_max_length,
+                )
+            )
+    return metrics
+
+
 def compute_generation_metrics(
     tae: TokenAutoencoder,
     model: VelocityModel,
@@ -147,7 +185,8 @@ def compute_generation_metrics(
     *,
     rank: int,
 ) -> dict[str, float | int | None]:
-    """Generate continuations once and compute all generation-quality metrics.
+    """Generate continuations once and compute all generation-quality metrics
+    for the flow/diffusion model.
 
     Combines MAUVE (if ``cfg.mauve.enabled``) with the Gen. PPL and unigram
     entropy metrics (if ``cfg.gen_eval.enabled``). Generation only runs on rank 0
@@ -155,9 +194,7 @@ def compute_generation_metrics(
     """
     if rank != 0:
         return {}
-    mauve_enabled = cfg.mauve.enabled
-    gen_enabled = cfg.gen_eval.enabled
-    if not mauve_enabled and not gen_enabled:
+    if not cfg.mauve.enabled and not cfg.gen_eval.enabled:
         return {}
 
     was_tae_training = tae.training
@@ -172,27 +209,46 @@ def compute_generation_metrics(
         model.train(was_model_training)
         return {}
 
-    metrics: dict[str, float | int | None] = {}
     try:
-        if mauve_enabled:
-            metrics.update(score_mauve(p_text, q_text, cfg))
-        if gen_enabled:
-            if cfg.gen_eval.unigram_entropy:
-                entropy, num_tokens, num_unique = unigram_entropy(q_tokens)
-                metrics["val_unigram_entropy"] = float(entropy) if num_tokens > 0 else None
-                metrics["val_unigram_unique"] = int(num_unique)
-            if cfg.gen_eval.gen_ppl:
-                ppl_device = _resolve_ppl_device(cfg.gen_eval.device_id, device)
-                metrics.update(
-                    reference_lm_perplexity(
-                        q_text,
-                        model_name=cfg.gen_eval.ppl_model_name,
-                        device=ppl_device,
-                        batch_size=cfg.gen_eval.ppl_batch_size,
-                        max_length=cfg.gen_eval.ppl_max_length,
-                    )
-                )
+        return score_generation_texts(p_text, q_text, q_tokens, cfg, device)
     finally:
         tae.train(was_tae_training)
         model.train(was_model_training)
-    return metrics
+
+
+def compute_generation_metrics_ar(
+    model: torch.nn.Module,
+    cfg: ExperimentConfig,
+    device: torch.device,
+    *,
+    rank: int,
+) -> dict[str, float | int | None]:
+    """Generation-quality metrics for the standard autoregressive baseline.
+
+    Mirrors :func:`compute_generation_metrics` but uses autoregressive sampling
+    directly on the token vocabulary. Reports identical metric keys.
+    """
+    if rank != 0:
+        return {}
+    if not cfg.mauve.enabled and not cfg.gen_eval.enabled:
+        return {}
+
+    from dlm.ar_inference import ar_sample_tokens
+
+    was_training = model.training
+    model.eval()
+
+    def generate_fn(prompt_batch: torch.Tensor, sample_cfg: InferenceConfig) -> torch.Tensor:
+        return ar_sample_tokens(model, prompt_batch, sample_cfg)
+
+    try:
+        p_text, q_text, q_tokens = build_generation_texts(cfg, device, generate_fn)
+    except Exception as exc:  # pragma: no cover - runtime safety
+        warnings.warn(f"Generation eval failed during sampling: {exc}")
+        model.train(was_training)
+        return {}
+
+    try:
+        return score_generation_texts(p_text, q_text, q_tokens, cfg, device)
+    finally:
+        model.train(was_training)

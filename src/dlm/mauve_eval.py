@@ -2,16 +2,21 @@ from __future__ import annotations
 
 import warnings
 from dataclasses import replace
-from typing import Any
+from typing import Any, Callable
 
 import torch
 
-from dlm.config import ExperimentConfig
+from dlm.config import ExperimentConfig, InferenceConfig
 from dlm.data import build_validation_token_reader
 from dlm.inference import sample_tokens
 from dlm.tae import TokenAutoencoder
 from dlm.tokenizer import load_sentencepiece
 from dlm.velocity import VelocityModel
+
+# A generation callback receives a batch of prompt token ids ``[B, prompt_tokens]``
+# and a per-batch :class:`InferenceConfig`, and must return the full sequence
+# ``[B, prompt_tokens + continuation_tokens]`` (prompt followed by continuation).
+GenerateFn = Callable[[torch.Tensor, InferenceConfig], torch.Tensor]
 
 
 def _decode_ids(sp: Any, token_ids: torch.Tensor) -> str:
@@ -21,13 +26,17 @@ def _decode_ids(sp: Any, token_ids: torch.Tensor) -> str:
     return sp.DecodeIds(ids)
 
 
-def build_mauve_texts(
-    tae: TokenAutoencoder,
-    model: VelocityModel,
+def build_generation_texts(
     cfg: ExperimentConfig,
     device: torch.device,
+    generate_fn: GenerateFn,
 ) -> tuple[list[str], list[str], list[list[int]]]:
-    """Generate continuation samples for generation-quality eval metrics.
+    """Build (ref, generated) text pairs using an arbitrary generation callback.
+
+    Prompts/references are read once from the validation set; ``generate_fn`` is
+    responsible for turning prompt batches into full prompt+continuation
+    sequences. This lets the flow and autoregressive baselines share the exact
+    same prompts, references, batching and metric scoring.
 
     Returns ``(ref_texts, gen_texts, gen_token_ids)`` where ``gen_token_ids`` are
     the raw generated continuation token ids (model/SP vocabulary) used for
@@ -76,14 +85,28 @@ def build_mauve_texts(
     )
 
     for batch_idx, (prompt_batch, ref_batch) in enumerate(zip(prompt_batches, ref_batches, strict=True)):
-        sample_cfg = replace(sample_cfg, seed=mauve_cfg.seed + batch_idx)
-        generated = sample_tokens(tae, model, prompt_batch, sample_cfg, cfg.loss)
+        batch_cfg = replace(sample_cfg, seed=mauve_cfg.seed + batch_idx)
+        generated = generate_fn(prompt_batch, batch_cfg)
         generated_cont = generated[:, mauve_cfg.prompt_tokens :]
         for ref_ids, gen_ids in zip(ref_batch, generated_cont, strict=True):
             p_text.append(_decode_ids(sp, ref_ids))
             q_text.append(_decode_ids(sp, gen_ids))
             q_tokens.append([int(x) for x in gen_ids.detach().cpu().tolist()])
     return p_text, q_text, q_tokens
+
+
+def build_mauve_texts(
+    tae: TokenAutoencoder,
+    model: VelocityModel,
+    cfg: ExperimentConfig,
+    device: torch.device,
+) -> tuple[list[str], list[str], list[list[int]]]:
+    """Generate continuation samples for the flow/diffusion model."""
+
+    def generate_fn(prompt_batch: torch.Tensor, sample_cfg: InferenceConfig) -> torch.Tensor:
+        return sample_tokens(tae, model, prompt_batch, sample_cfg, cfg.loss)
+
+    return build_generation_texts(cfg, device, generate_fn)
 
 
 def score_mauve(
@@ -142,4 +165,3 @@ def compute_mauve_metric(
     finally:
         tae.train(was_tae_training)
         model.train(was_model_training)
-

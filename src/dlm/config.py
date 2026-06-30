@@ -50,6 +50,19 @@ class FlowModelConfig:
 
 
 @dataclass
+class ARModelConfig:
+    """Standard autoregressive transformer baseline operating directly on the
+    SP-1024 token vocabulary (no token autoencoder / latent space)."""
+
+    model_dim: int = 256
+    num_layers: int = 12
+    num_heads: int = 8
+    mlp_mult: int = 4
+    rope_base: float = 10000.0
+    tie_embeddings: bool = True
+
+
+@dataclass
 class LossConfig:
     parameterization: str = "velocity"
     reconstruction_weight: float = 0.0
@@ -161,6 +174,7 @@ class ExperimentConfig:
     data: DataConfig = field(default_factory=DataConfig)
     tae: TAEConfig = field(default_factory=TAEConfig)
     flow_model: FlowModelConfig = field(default_factory=FlowModelConfig)
+    ar_model: ARModelConfig = field(default_factory=ARModelConfig)
     loss: LossConfig = field(default_factory=LossConfig)
     train: TrainConfig = field(default_factory=TrainConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
@@ -203,6 +217,7 @@ def load_config(path: str | Path) -> ExperimentConfig:
         data=_coerce_dataclass(DataConfig, raw.get("data")),
         tae=_coerce_dataclass(TAEConfig, raw.get("tae")),
         flow_model=_coerce_dataclass(FlowModelConfig, raw.get("flow_model")),
+        ar_model=_coerce_dataclass(ARModelConfig, raw.get("ar_model")),
         loss=_coerce_dataclass(LossConfig, raw.get("loss")),
         train=_coerce_dataclass(TrainConfig, raw.get("train")),
         logging=_coerce_dataclass(LoggingConfig, raw.get("logging")),

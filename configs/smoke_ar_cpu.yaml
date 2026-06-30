@@ -1,0 +1,33 @@
+# Tiny CPU smoke test for the autoregressive baseline (synthetic tokens).
+data:
+  data_path: ""
+  tokenizer_path: ""
+  vocab_size: 32
+  seq_len: 16
+  synthetic_tokens: true
+ar_model:
+  model_dim: 32
+  num_layers: 2
+  num_heads: 4
+  mlp_mult: 2
+  rope_base: 10000.0
+  tie_embeddings: true
+train:
+  run_dir: runs/smoke_ar_cpu
+  iterations: 3
+  train_batch_tokens: 64
+  val_batch_tokens: 64
+  learning_rate: 0.001
+  weight_decay: 0.0
+  warmup_steps: 0
+  grad_accum_steps: 1
+  log_every: 1
+  val_every: 1
+  save_every: 3
+  precision: fp32
+  compile: false
+  seed: 123
+inference:
+  temperature: 1.0
+  max_new_tokens: 8
+  seed: 123
