@@ -50,17 +50,46 @@ class FlowModelConfig:
 
 
 @dataclass
+class ARModelConfig:
+    """Standard autoregressive transformer baseline operating directly on the
+    SP-1024 token vocabulary (no token autoencoder / latent space)."""
+
+    model_dim: int = 256
+    num_layers: int = 12
+    num_heads: int = 8
+    mlp_mult: int = 4
+    rope_base: float = 10000.0
+    tie_embeddings: bool = True
+
+
+@dataclass
 class LossConfig:
     parameterization: str = "velocity"
     reconstruction_weight: float = 0.0
     latent_ce_weight: float = 0.0
     end_to_end: bool = False
     stopgrad_noised_latent: bool = True
+    # D4: use an EMA copy of the TAE encoder to produce the FM target/context
+    # latents (no gradient), so the online encoder is shaped only by the
+    # reconstruction (and optional latent-CE) loss. Breaks the FM->encoder
+    # collapse feedback loop. Only active when end_to_end is True.
+    ema_encoder_target: bool = False
+    ema_decay: float = 0.999
+    # D3: optional VICReg-style anti-collapse regularizer on the online encoder's
+    # clean latents (variance hinge + off-diagonal covariance penalty). Disabled
+    # when vicreg_weight == 0. Only active when end_to_end is True (encoder must
+    # be trainable for the regularizer to have any effect).
+    vicreg_weight: float = 0.0
+    vicreg_var_coeff: float = 1.0
+    vicreg_cov_coeff: float = 1.0
+    vicreg_var_gamma: float = 1.0
+
 
 
 @dataclass
 class TrainConfig:
-    run_dir: str = "runs/default"
+    runs_dir: str = "runs"
+    run_dir: str | None = None
     iterations: int = 1000
     train_batch_tokens: int = 65536
     val_batch_tokens: int = 65536
@@ -83,16 +112,15 @@ class LoggingConfig:
     backends: list[str] = field(default_factory=lambda: ["jsonl"])
     project: str = "diffusion-looplm"
     run_name: str | None = None
-    group: str | None = None
-    tags: list[str] = field(default_factory=list)
+    group: str | None = None  # for wandb and trackio
+    tags: list[str] = field(default_factory=list) # for wandb and trackio
     tensorboard_dir: str | None = None
+    # Wandb settings
     wandb_entity: str | None = None
     wandb_mode: str | None = None
+    # Trackio settings
     trackio_space_id: str | None = None
-    trackio_server_url: str | None = None
     trackio_auto_log_gpu: bool | None = None
-    clearml_project: str | None = None
-    clearml_task_name: str | None = None
 
 
 @dataclass
@@ -109,6 +137,29 @@ class MauveConfig:
 
 
 @dataclass
+class GenEvalConfig:
+    """Generation-quality eval metrics computed on model samples.
+
+    Reuses the MAUVE sampling parameters (num_samples, prompt_tokens,
+    continuation_tokens, batch_size, seed) so that generation happens only
+    once per validation step regardless of which metrics are enabled.
+    """
+
+    enabled: bool = False
+    # Reference-LM (Generative) perplexity of the generated continuations under
+    # a frozen pretrained LM (GPT-2 Large by default).
+    gen_ppl: bool = True
+    ppl_model_name: str = "gpt2-large"
+    ppl_batch_size: int = 8
+    ppl_max_length: int = 256
+    # -1 means "use the training device" (cuda if available else cpu).
+    device_id: int = -1
+    # Unigram (token-level) Shannon entropy of the generated continuations as a
+    # cheap diversity estimate. Reported in nats.
+    unigram_entropy: bool = True
+
+
+@dataclass
 class InferenceConfig:
     ode_method: str = "midpoint"
     ode_steps: int = 32
@@ -117,16 +168,20 @@ class InferenceConfig:
     seed: int = 1337
 
 
+
 @dataclass
 class ExperimentConfig:
     data: DataConfig = field(default_factory=DataConfig)
     tae: TAEConfig = field(default_factory=TAEConfig)
     flow_model: FlowModelConfig = field(default_factory=FlowModelConfig)
+    ar_model: ARModelConfig = field(default_factory=ARModelConfig)
     loss: LossConfig = field(default_factory=LossConfig)
     train: TrainConfig = field(default_factory=TrainConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     mauve: MauveConfig = field(default_factory=MauveConfig)
+    gen_eval: GenEvalConfig = field(default_factory=GenEvalConfig)
     inference: InferenceConfig = field(default_factory=InferenceConfig)
+
 
 
 T = TypeVar("T")
@@ -162,12 +217,15 @@ def load_config(path: str | Path) -> ExperimentConfig:
         data=_coerce_dataclass(DataConfig, raw.get("data")),
         tae=_coerce_dataclass(TAEConfig, raw.get("tae")),
         flow_model=_coerce_dataclass(FlowModelConfig, raw.get("flow_model")),
+        ar_model=_coerce_dataclass(ARModelConfig, raw.get("ar_model")),
         loss=_coerce_dataclass(LossConfig, raw.get("loss")),
         train=_coerce_dataclass(TrainConfig, raw.get("train")),
         logging=_coerce_dataclass(LoggingConfig, raw.get("logging")),
         mauve=_coerce_dataclass(MauveConfig, raw.get("mauve")),
+        gen_eval=_coerce_dataclass(GenEvalConfig, raw.get("gen_eval")),
         inference=_coerce_dataclass(InferenceConfig, raw.get("inference")),
     )
+
 
 
 def asdict_shallow(obj: Any) -> dict[str, Any]:

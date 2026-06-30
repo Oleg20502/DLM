@@ -2,7 +2,9 @@
 
 Latent flow-matching language model experiments based on `Diffusion_LoopLM.pdf`.
 The project uses the same cached FineWeb SP-1024 data layout as OpenAI
-Parameter Golf, but does not include an autoregressive trainer.
+Parameter Golf. A standard autoregressive (AR) transformer baseline is included
+so the diffusion/flow-matching LM can be compared head-to-head on MAUVE,
+generative perplexity, and unigram entropy.
 
 ## Setup
 
@@ -53,12 +55,60 @@ On a CUDA node:
 torchrun --standalone --nproc_per_node=8 -m dlm.train_flow --config configs/flow_mix_10m.yaml
 ```
 
+## Train An Autoregressive Baseline
+
+A standard causal-LM baseline (RoPE causal self-attention + RMSNorm + SwiGLU,
+the same `TransformerBlock` used by the flow models) is trained with the
+next-token cross-entropy objective directly on the SP-1024 token vocabulary.
+This is the comparison point for the diffusion/flow-matching LM.
+
+```
+python -m dlm.train_ar --config configs/ar_10m.yaml
+```
+
+On a CUDA node:
+
+```bash
+torchrun --standalone --nproc_per_node=8 -m dlm.train_ar --config configs/ar_10m.yaml
+```
+
+`configs/ar_10m.yaml` is sized (~10M params) to match `configs/flow_mix_10m.yaml`.
+Both trainers emit the same validation metric keys to JSONL/W&B/TensorBoard
+(`val_mauve`, `val_gen_ppl`, `val_unigram_entropy`, plus token CE / accuracy /
+BPB), so flow vs. AR runs can be compared directly. Enable `mauve` / `gen_eval`
+in the flow config too (see below) to get matching generation metrics.
+
+## Comparing The Diffusion LM Against The AR Baseline
+
+The diffusion (flow-matching) LM and the AR baseline are compared on
+model-generated continuations using identical prompts/references from the
+validation set:
+
+- **MAUVE** (`val_mauve`): higher is better; distributional similarity to the
+  human reference text.
+- **Generative perplexity** (`val_gen_ppl`): lower is better; fluency under a
+  frozen reference LM (GPT-2 Large by default).
+- **Unigram entropy** (`val_unigram_entropy`, nats): higher means more diverse,
+  less degenerate/repetitive generations.
+
+Enable the metrics in both the flow and AR configs:
+
+```yaml
+mauve:
+  enabled: true
+gen_eval:
+  enabled: true
+  gen_ppl: true
+  unigram_entropy: true
+```
+
 ## CPU Smoke Tests
 
 ```
 conda run -n torch pytest
 conda run -n torch python -m dlm.train_tae --config configs/smoke_tae_cpu.yaml
 conda run -n torch python -m dlm.train_flow --config configs/smoke_flow_cpu.yaml
+conda run -n torch python -m dlm.train_ar --config configs/smoke_ar_cpu.yaml
 ```
 
 ## Experiment Logging
@@ -66,19 +116,23 @@ conda run -n torch python -m dlm.train_flow --config configs/smoke_flow_cpu.yaml
 JSONL logging is enabled by default. Additional backends are optional and lazy-loaded:
 
 ```yaml
+train:
+  runs_dir: runs
+
 logging:
   backends: [jsonl, tensorboard, wandb, trackio, clearml]
   project: diffusion-looplm
   run_name: flow_mix_10m_seed1337
   group: flow_10m
-  tensorboard_dir: runs/tb/flow_mix_10m_seed1337
   wandb_entity: null
   wandb_mode: offline
   trackio_space_id: null
-  trackio_server_url: null
-  clearml_project: diffusion-looplm
-  clearml_task_name: flow_mix_10m_seed1337
 ```
+
+When `train.run_dir` is omitted, artifacts are written under
+`<train.runs_dir>/<logging.run_name>/`. TensorBoard defaults to that run
+directory's `tensorboard/` subdirectory. Set `train.run_dir` or
+`logging.tensorboard_dir` only when you need an explicit override.
 
 Install tracking extras when needed:
 
@@ -111,14 +165,18 @@ pip install -e ".[mauve]"
 ## Notes
 
 - Flow training defaults to a frozen, separately pretrained token autoencoder.
+- The AR baseline operates directly on the SP-1024 token vocabulary (no token
+  autoencoder / latent space); its `val_ppl`/`val_bpb` are exact teacher-forced
+  scores, while the flow model reports a teacher-forced proxy from decoded
+  denoised latents.
 - `tae.sigma_encoder` controls Gaussian encoder noise: `x = e(y) +
   sigma_encoder * eps`. `tae.noise_regime: probabilistic` samples noisy latents
   anywhere the TAE latent is used. `tae.noise_regime: noise_augmentation` uses
   noise only for reconstruction training regularization and keeps flow/eval
   latents clean. The default sigma `0.0` recovers clean reconstruction.
-- Transformer TAE and flow models use RoPE attention positions, not learned
+- Transformer TAE, flow, and AR models use RoPE attention positions, not learned
   position embeddings.
 - Transformer feed-forward blocks and tokenwise MLP TAE hidden layers use SwiGLU.
-- CE/BPB is a teacher-forced proxy from decoded denoised latents, not an official
-  autoregressive Parameter Golf score.
+- CE/BPB for the flow model is a teacher-forced proxy from decoded denoised
+  latents, not an official autoregressive Parameter Golf score.
 - `sentencepiece` is required for real tokenizer/BPB runs.

@@ -39,3 +39,35 @@ def sample_flow_batch(x: Tensor, cfg: LossConfig) -> tuple[Tensor, Tensor, Tenso
 
 def fm_mse_loss(pred: Tensor, target: Tensor) -> Tensor:
     return F.mse_loss(pred.float(), target.float())
+
+
+def vicreg_loss(
+    latents: Tensor,
+    *,
+    var_coeff: float = 1.0,
+    cov_coeff: float = 1.0,
+    gamma: float = 1.0,
+    eps: float = 1e-4,
+) -> Tensor:
+    """D3: VICReg-style anti-collapse regularizer on a batch of latents.
+
+    - Variance term: a per-dimension hinge ``relu(gamma - std_j)`` that keeps
+      every latent coordinate spread across the batch (prevents dimensional
+      collapse / rank reduction).
+    - Covariance term: penalizes squared off-diagonal covariances to decorrelate
+      latent dimensions (reduces anisotropy / redundancy).
+
+    Returns ``var_coeff * var_loss + cov_coeff * cov_loss``.
+    """
+    z = latents.reshape(-1, latents.shape[-1]).float()
+    n, d = z.shape
+    if n < 2:
+        return z.new_zeros(())
+    std = torch.sqrt(z.var(dim=0, unbiased=False) + eps)
+    var_loss = F.relu(gamma - std).mean()
+    z_centered = z - z.mean(dim=0, keepdim=True)
+    cov = (z_centered.t() @ z_centered) / (n - 1)
+    off_diag = cov - torch.diag(torch.diagonal(cov))
+    cov_loss = off_diag.pow(2).sum() / d
+    return var_coeff * var_loss + cov_coeff * cov_loss
+

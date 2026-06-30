@@ -65,6 +65,20 @@ def grad_scaler_for(device: torch.device, precision: str) -> torch.cuda.amp.Grad
     return torch.cuda.amp.GradScaler(enabled=device.type == "cuda" and precision == "fp16")
 
 
+def resolve_run_name(cfg: ExperimentConfig) -> str:
+    if cfg.logging.run_name:
+        return cfg.logging.run_name
+    if cfg.train.run_dir:
+        return Path(cfg.train.run_dir).name
+    return "default"
+
+
+def resolve_run_dir(cfg: ExperimentConfig) -> Path:
+    if cfg.train.run_dir:
+        return Path(cfg.train.run_dir)
+    return Path(cfg.train.runs_dir) / resolve_run_name(cfg)
+
+
 class JsonlLogger:
     def __init__(self, run_dir: str | Path, rank: int):
         self.rank = rank
@@ -147,8 +161,8 @@ class JsonlLogger:
                     "name": self._run_name(),
                     "group": logging_cfg.group,
                     "config": config,
+                    "tags": logging_cfg.tags or None,
                     "space_id": logging_cfg.trackio_space_id,
-                    "server_url": logging_cfg.trackio_server_url,
                     "auto_log_gpu": logging_cfg.trackio_auto_log_gpu,
                 }
                 self._trackio = trackio
@@ -159,8 +173,8 @@ class JsonlLogger:
             try:
                 from clearml import Task
 
-                project_name = logging_cfg.clearml_project or logging_cfg.project
-                task_name = logging_cfg.clearml_task_name or self._run_name()
+                project_name = logging_cfg.project
+                task_name = self._run_name()
                 self._clearml_task = Task.init(project_name=project_name, task_name=task_name)
                 self._clearml_task.connect(config)
                 self._clearml_logger = self._clearml_task.get_logger()

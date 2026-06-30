@@ -10,9 +10,11 @@ import torch.nn.functional as F
 from dlm.config import add_config_arg, load_config, validate_tae_noise_regime
 from dlm.data import build_loader, finite_validation_pair_batches
 from dlm.inference import sample_tokens
-from dlm.losses import fm_mse_loss, prediction_to_x0, sample_flow_batch
-from dlm.mauve_eval import compute_mauve_metric
+from dlm.losses import fm_mse_loss, prediction_to_x0, sample_flow_batch, vicreg_loss
+
+from dlm.gen_eval import compute_generation_metrics
 from dlm.modules import count_parameters
+
 from dlm.tae import build_tae, load_tae_checkpoint
 from dlm.tae_noise import reconstruction_sigma
 from dlm.tokenizer import cross_entropy_and_accuracy, token_byte_count
@@ -24,6 +26,7 @@ from dlm.train_common import (
     maybe_compile,
     maybe_wrap_ddp,
     optimizer_for,
+    resolve_run_dir,
     save_limited_checkpoint,
     set_lr,
     setup_runtime,
@@ -40,10 +43,46 @@ def flow_latents(tae, input_ids, cfg, *, training: bool):
     return tae.encode(input_ids)
 
 
-def flow_step(tae, model, input_ids, cfg):
-    latents = flow_latents(tae, input_ids, cfg, training=True)
+def use_ema_target(cfg) -> bool:
+    """D4 is only meaningful when the online encoder is actually trainable."""
+    return cfg.loss.end_to_end and cfg.loss.ema_encoder_target
+
+
+def use_vicreg(cfg) -> bool:
+    """D3 only has an effect when the online encoder is trainable."""
+    return cfg.loss.end_to_end and cfg.loss.vicreg_weight > 0
+
+
+
+@torch.no_grad()
+def update_ema(ema_tae, tae, decay: float) -> None:
+    """In-place EMA update of ema_tae towards the online tae parameters."""
+    ema_params = dict(ema_tae.named_parameters())
+    for name, param in tae.named_parameters():
+        ema_params[name].mul_(decay).add_(param.detach(), alpha=1.0 - decay)
+    ema_buffers = dict(ema_tae.named_buffers())
+    for name, buf in tae.named_buffers():
+        ema_buffers[name].copy_(buf)
+
+
+def fm_target_latents(tae, ema_tae, input_ids, cfg, *, training: bool):
+    """Latents used to build the FM target/context.
+
+    With D4 enabled these come from the (frozen) EMA encoder under no_grad, so
+    no FM gradient reaches the online encoder; otherwise they come from the
+    online encoder as before.
+    """
+    if ema_tae is not None:
+        with torch.no_grad():
+            return flow_latents(ema_tae, input_ids, cfg, training=training)
+    return flow_latents(tae, input_ids, cfg, training=training)
+
+
+def flow_step(tae, model, input_ids, cfg, ema_tae=None):
+    latents = fm_target_latents(tae, ema_tae, input_ids, cfg, training=True)
     x_t, t, _, target = sample_flow_batch(latents, cfg.loss)
     pred = model(x_t, latents, t)
+
     fm_loss = fm_mse_loss(pred, target)
     x0_pred = prediction_to_x0(pred, x_t, t, cfg.loss.parameterization)
     logits = tae.decode(x0_pred)
@@ -56,20 +95,39 @@ def flow_step(tae, model, input_ids, cfg):
     else:
         rec_loss = torch.zeros_like(loss)
         tae_acc = torch.zeros_like(loss)
+    if use_vicreg(cfg):
+        # D3: regularize the *online* clean latents (with gradient) so the
+        # encoder cannot collapse the latent space under FM/reconstruction.
+        online_latents = tae.encode(input_ids)
+        vicreg = vicreg_loss(
+            online_latents,
+            var_coeff=cfg.loss.vicreg_var_coeff,
+            cov_coeff=cfg.loss.vicreg_cov_coeff,
+            gamma=cfg.loss.vicreg_var_gamma,
+        )
+        loss = loss + cfg.loss.vicreg_weight * vicreg
+    else:
+        vicreg = torch.zeros_like(loss)
     return loss, {
         "fm_mse": fm_loss.detach(),
         "denoise_ce": ce_loss.detach(),
         "denoise_acc": acc.detach(),
         "tae_rec": rec_loss.detach(),
         "tae_acc": tae_acc.detach(),
+        "vicreg": vicreg.detach(),
     }
 
 
-def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size):
+
+def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_tae=None):
     tae.eval()
+    if ema_tae is not None:
+        ema_tae.eval()
     model.eval()
-    totals = torch.zeros(7, device=device, dtype=torch.float64)
+    eval_tae = cfg.loss.end_to_end
+    totals = torch.zeros(8, device=device, dtype=torch.float64)
     with torch.inference_mode():
+
         for prev_ids, input_ids in finite_validation_pair_batches(
             cfg.data,
             global_batch_tokens=cfg.train.val_batch_tokens,
@@ -80,7 +138,8 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size):
             seed=cfg.train.seed,
         ):
             with autocast_context(device, cfg.train.precision):
-                latents = flow_latents(tae, input_ids, cfg, training=False)
+                latents = flow_latents(ema_tae if ema_tae is not None else tae, input_ids, cfg, training=False)
+
                 x_t, t, _, target = sample_flow_batch(latents, cfg.loss)
                 pred = model(x_t, latents, t)
                 x0_pred = prediction_to_x0(pred, x_t, t, cfg.loss.parameterization)
@@ -90,15 +149,19 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size):
                     input_ids.reshape(-1),
                     reduction="sum",
                 )
-                if cfg.loss.end_to_end and cfg.loss.reconstruction_weight > 0:
+                if eval_tae:
+                    # In the end-to-end regime the TAE is trainable, so monitor
+                    # its standalone reconstruction quality (CE + accuracy).
                     rec_logits = tae(input_ids, reconstruction_sigma(cfg, training=False))
                     rec_sum = F.cross_entropy(
                         rec_logits.reshape(-1, rec_logits.size(-1)).float(),
                         input_ids.reshape(-1),
                         reduction="sum",
                     )
+                    rec_correct = (rec_logits.argmax(dim=-1) == input_ids).sum()
                 else:
                     rec_sum = torch.zeros((), device=device)
+                    rec_correct = torch.zeros((), device=device)
             fm_sum = (pred.float() - target.float()).square().sum()
             correct = (logits.argmax(dim=-1) == input_ids).sum()
             if luts is not None:
@@ -114,10 +177,11 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size):
                     correct.double(),
                     bytes_sum.double(),
                     rec_sum.double(),
+                    rec_correct.double(),
                 ]
             )
     totals = sum_across_ranks(totals, distributed)
-    fm_sum, fm_count, ce_sum, token_count, correct, byte_count, rec_sum = totals.tolist()
+    fm_sum, fm_count, ce_sum, token_count, correct, byte_count, rec_sum, rec_correct = totals.tolist()
     if token_count <= 0 or fm_count <= 0:
         raise RuntimeError("validation produced no usable tokens")
     fm = fm_sum / fm_count
@@ -129,7 +193,7 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size):
     bpb = ce_sum / torch.log(torch.tensor(2.0)).item() / byte_count if luts is not None and byte_count > 0 else None
     tae.train(cfg.loss.end_to_end)
     model.train()
-    return {
+    metrics = {
         "val_loss": float(loss),
         "val_fm_mse": float(fm),
         "val_denoise_ce": float(ce),
@@ -138,6 +202,12 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size):
         "val_tokens": int(token_count),
         "val_bytes": int(byte_count) if luts is not None else None,
     }
+    if eval_tae:
+        # TAE reconstruction CE (val_tae_rec) and token accuracy (val_tae_acc).
+        metrics["val_tae_rec"] = float(rec)
+        metrics["val_tae_acc"] = float(rec_correct / token_count)
+    return metrics
+
 
 
 def maybe_log_sample(tae, model, cfg, device, logger, rank):
@@ -163,7 +233,8 @@ def main() -> None:
     cfg = load_config(args.config)
     validate_tae_noise_regime(cfg.tae.noise_regime)
     device, distributed, rank, world_size, local_rank = setup_runtime(cfg)
-    logger = JsonlLogger(cfg.train.run_dir, rank)
+    run_dir = resolve_run_dir(cfg)
+    logger = JsonlLogger(run_dir, rank)
     logger.write_config(cfg)
 
     try:
@@ -180,7 +251,15 @@ def main() -> None:
             tae.eval()
             for p in tae.parameters():
                 p.requires_grad_(False)
+        ema_tae = None
+        if use_ema_target(cfg):
+            ema_tae = build_tae(cfg.tae, cfg.data.vocab_size).to(device)
+            ema_tae.load_state_dict(tae.state_dict())
+            ema_tae.eval()
+            for p in ema_tae.parameters():
+                p.requires_grad_(False)
         flow_model = build_velocity_model(cfg.flow_model).to(device)
+
         base_trainable = torch.nn.ModuleList([flow_model] + ([tae] if cfg.loss.end_to_end else []))
         trainable_for_optim = base_trainable
         compiled_flow = maybe_compile(flow_model, cfg.train.compile, device)
@@ -209,25 +288,33 @@ def main() -> None:
                 "denoise_ce": torch.zeros((), device=device),
                 "tae_rec": torch.zeros((), device=device),
                 "tae_acc": torch.zeros((), device=device),
+                "vicreg": torch.zeros((), device=device),
             }
+
             for micro in range(cfg.train.grad_accum_steps):
                 if distributed:
                     model.require_backward_grad_sync = micro == cfg.train.grad_accum_steps - 1
                 x, _ = train_loader.next_batch(cfg.train.train_batch_tokens, cfg.data.seq_len, cfg.train.grad_accum_steps)
                 with autocast_context(device, cfg.train.precision):
-                    loss, metrics = flow_step(tae, model, x, cfg)
+                    loss, metrics = flow_step(tae, model, x, cfg, ema_tae=ema_tae)
                     loss = loss / cfg.train.grad_accum_steps
                 scaler.scale(loss).backward()
+
                 total_loss = total_loss + loss.detach()
                 agg["fm_mse"] = agg["fm_mse"] + metrics["fm_mse"] / cfg.train.grad_accum_steps
                 agg["denoise_ce"] = agg["denoise_ce"] + metrics["denoise_ce"] / cfg.train.grad_accum_steps
                 if cfg.loss.end_to_end:
                     agg["tae_rec"] = agg["tae_rec"] + metrics["tae_rec"] / cfg.train.grad_accum_steps
                     agg["tae_acc"] = agg["tae_acc"] + metrics["tae_acc"] / cfg.train.grad_accum_steps
+                    agg["vicreg"] = agg["vicreg"] + metrics["vicreg"] / cfg.train.grad_accum_steps
+
             lr = set_lr(optimizer, cfg.train.learning_rate, step, cfg.train.iterations, cfg.train.warmup_steps)
             scaler.step(optimizer)
             scaler.update()
+            if ema_tae is not None:
+                update_ema(ema_tae, tae, cfg.loss.ema_decay)
             if step % cfg.train.log_every == 0 or step == cfg.train.iterations - 1:
+
                 event = {
                     "event": "train",
                     "step": step,
@@ -243,11 +330,15 @@ def main() -> None:
                             "tae_acc": float(sync_scalar(agg["tae_acc"].detach(), distributed).item()),
                         }
                     )
+                    if use_vicreg(cfg):
+                        event["vicreg"] = float(sync_scalar(agg["vicreg"].detach(), distributed).item())
+
                 logger.log(event)
             if cfg.train.val_every > 0 and (step % cfg.train.val_every == 0 or step == cfg.train.iterations - 1):
-                metrics = evaluate(tae, model, cfg, device, luts, distributed, rank, world_size)
+                metrics = evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_tae=ema_tae)
+
                 metrics.update(
-                    compute_mauve_metric(
+                    compute_generation_metrics(
                         tae,
                         model.module if hasattr(model, "module") else model,
                         cfg,
@@ -255,6 +346,7 @@ def main() -> None:
                         rank=rank,
                     )
                 )
+
                 metrics.update({"event": "val", "step": step})
                 logger.log(metrics)
                 maybe_log_sample(tae, model.module if hasattr(model, "module") else model, cfg, device, logger, rank)
@@ -263,12 +355,14 @@ def main() -> None:
                     {
                         "flow_model": flow_model.state_dict(),
                         "tae": tae.state_dict() if cfg.loss.end_to_end else None,
+                        "ema_tae": ema_tae.state_dict() if ema_tae is not None else None,
                         "config": cfg.flow_model.__dict__,
                         "step": step,
                     },
-                    run_dir=cfg.train.run_dir,
+                    run_dir=run_dir,
                     prefix="flow",
                     step=step,
+
                     save_total_limit=cfg.train.save_total_limit,
                 )
         elapsed = time.perf_counter() - start

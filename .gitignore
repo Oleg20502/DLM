@@ -6,6 +6,10 @@ __pycache__/
 *.ipynb
 *.env
 
+plots/
+
+*.ipynb
+
 Plan.md
 *.pdf
 
