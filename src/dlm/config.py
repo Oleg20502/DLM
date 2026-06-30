@@ -51,15 +51,28 @@ class FlowModelConfig:
 
 @dataclass
 class ARModelConfig:
-    """Standard autoregressive transformer baseline operating directly on the
-    SP-1024 token vocabulary (no token autoencoder / latent space)."""
+    """Autoregressive transformer baseline.
 
+    Two architectures are supported via ``variant``:
+
+    * ``"transformer"`` (default): a plain causal LM operating directly on the
+      SP-1024 token vocabulary (no token autoencoder / latent space). Uses the
+      ``model_dim``/``num_layers``/... fields below.
+    * ``"decoder_decoder"``: an AR model that reuses the *exact* decoder-decoder
+      architecture of the flow model (see ``DecoderDecoderVelocity``) so the
+      architecture can be compared against the flow-matching objective in
+      isolation. In this mode the architecture/embedding sizes come from the
+      ``flow_model`` and ``tae`` config sections instead of the fields below.
+    """
+
+    variant: str = "transformer"
     model_dim: int = 256
     num_layers: int = 12
     num_heads: int = 8
     mlp_mult: int = 4
     rope_base: float = 10000.0
     tie_embeddings: bool = True
+
 
 
 @dataclass
