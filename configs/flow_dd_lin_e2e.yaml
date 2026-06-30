@@ -10,6 +10,8 @@ tae:
   hidden_dim: 256
   num_layers: 2
   latent_normalize: true
+  sigma_encoder: 0.4
+  noise_regime: noise_augmentation
   checkpoint_path: null
 flow_model:
   variant: decoder_decoder
@@ -25,11 +27,11 @@ flow_model:
 loss:
   parameterization: velocity
   reconstruction_weight: 1.0
-  latent_ce_weight: 0.1
+  latent_ce_weight: 0
   end_to_end: True
   stopgrad_noised_latent: true
 train:
-  run_dir: runs/flow_dd_lin_e2e_10m/try_3_lcew_0.1
+  run_dir: runs
   iterations: 20000
   train_batch_tokens: 524288
   val_batch_tokens: 524288
@@ -51,19 +53,15 @@ inference:
   max_new_tokens: 64
   seed: 1337
 logging:
-  backends: [jsonl, tensorboard, trackio]
+  backends: [jsonl, clearml]
   project: diffusion-looplm
-  run_name: flow_dd_lin_e2e_10m_try_3_lcew_0.1
-  group: dd_lin_e2e
-  trackio_space_id: okashurin/diffusion-looplm
-  tensorboard_dir: runs/tb/flow_dd_lin_e2e_10m_try_3_lcew_0.1
+  run_name: flow_dd_lin_e2e_10m_na_0.4_lcew_0
+  tensorboard_dir: null
   wandb_entity: null
   wandb_mode: offline
-  trackio_space_id: null
-  trackio_server_url: null
 mauve:
   enabled: true
-  num_samples: 2048
+  num_samples: 1024
   batch_size: 512
   prompt_tokens: 32
   continuation_tokens: 64
