@@ -219,9 +219,13 @@ def maybe_log_sample(tae, model, cfg, device, logger, rank):
     tae.eval()
     model.eval()
     try:
-        ids = sample_tokens(tae, model, prompt, cfg.inference, cfg.loss)
+        # Match the training autocast state so the (eager) flow model is invoked
+        # with a consistent dtype; on CPU/fp32 this is a no-op.
+        with autocast_context(device, cfg.train.precision):
+            ids = sample_tokens(tae, model, prompt, cfg.inference, cfg.loss)
         logger.log({"event": "sample", "token_ids": ids[0].detach().cpu().tolist()})
     finally:
+
         tae.train(was_tae_training)
         model.train(was_model_training)
 
@@ -337,10 +341,17 @@ def main() -> None:
             if cfg.train.val_every > 0 and (step % cfg.train.val_every == 0 or step == cfg.train.iterations - 1):
                 metrics = evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_tae=ema_tae)
 
+                # Generation is autoregressive with an ever-growing sequence
+                # length and runs without grads, so it must NOT go through the
+                # torch.compile'd graph: the changing shapes plus the autocast
+                # state flip vs. training would otherwise blow past
+                # torch._dynamo's recompile limit (the "hit recompile_limit (8)"
+                # warning). Use the eager `flow_model`, which shares weights with
+                # the compiled/DDP module, so training stays compiled and fast.
                 metrics.update(
                     compute_generation_metrics(
                         tae,
-                        model.module if hasattr(model, "module") else model,
+                        flow_model,
                         cfg,
                         device,
                         rank=rank,
@@ -349,7 +360,10 @@ def main() -> None:
 
                 metrics.update({"event": "val", "step": step})
                 logger.log(metrics)
-                maybe_log_sample(tae, model.module if hasattr(model, "module") else model, cfg, device, logger, rank)
+                if cfg.train.log_samples:
+                    maybe_log_sample(tae, flow_model, cfg, device, logger, rank)
+
+
             if rank == 0 and cfg.train.save_every > 0 and (step % cfg.train.save_every == 0 or step == cfg.train.iterations - 1):
                 save_limited_checkpoint(
                     {
