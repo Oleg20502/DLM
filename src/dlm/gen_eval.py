@@ -67,11 +67,21 @@ def _load_reference_lm(model_name: str, device: torch.device):
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     tokenizer = AutoTokenizer.from_pretrained(model_name)
+    # Decoder-only LMs such as GPT-2 ship without a dedicated padding token, so
+    # batched tokenization with ``padding=True`` would raise
+    # "Asking to pad but the tokenizer does not have a padding token".
+    # Reuse the EOS token for padding; padded positions are always masked out of
+    # the perplexity via the attention mask, so this does not affect the score.
+    if tokenizer.pad_token_id is None:
+        tokenizer.pad_token = tokenizer.eos_token
     model = AutoModelForCausalLM.from_pretrained(model_name)
+    if model.config.pad_token_id is None:
+        model.config.pad_token_id = tokenizer.pad_token_id
     model.to(device)
     model.eval()
     _REFERENCE_LM_CACHE[key] = (tokenizer, model)
     return tokenizer, model
+
 
 
 @torch.no_grad()
