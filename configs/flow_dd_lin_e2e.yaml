@@ -27,7 +27,7 @@ flow_model:
 loss:
   parameterization: x0
   reconstruction_weight: 1.0
-  latent_ce_weight: 0
+  latent_ce_weight: 0.1
   end_to_end: True
   stopgrad_noised_latent: true
   # D4: FM target/context latents come from an EMA copy of the encoder (no grad),
@@ -66,7 +66,7 @@ inference:
 logging:
   backends: [jsonl, clearml]
   project: diffusion-looplm
-  run_name: flow_dd_lin_e2e_10m_na_0.4_lcew_0_ema_target
+  run_name: flow_dd_lin_e2e_10m_na_0.4_lcew_0.1_ema_target_x0
   tensorboard_dir: null
   wandb_entity: null
   wandb_mode: offline
