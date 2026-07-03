@@ -15,8 +15,9 @@ import time
 import torch
 import torch.nn.functional as F
 
-from dlm.ar_model import build_ar_model
+from dlm.ar_model import build_ar_dd_model, build_ar_model
 from dlm.ar_inference import ar_sample_tokens
+
 from dlm.config import add_config_arg, load_config
 from dlm.data import build_loader, finite_validation_pair_batches
 from dlm.gen_eval import compute_generation_metrics_ar
@@ -121,7 +122,13 @@ def main() -> None:
     logger.write_config(cfg)
 
     try:
-        ar_model = build_ar_model(cfg.ar_model, cfg.data.vocab_size).to(device)
+        if cfg.ar_model.variant == "decoder_decoder":
+            ar_model = build_ar_dd_model(cfg.flow_model, cfg.tae, cfg.data.vocab_size).to(device)
+        elif cfg.ar_model.variant == "transformer":
+            ar_model = build_ar_model(cfg.ar_model, cfg.data.vocab_size).to(device)
+        else:
+            raise ValueError(f"unknown ar_model.variant {cfg.ar_model.variant!r}")
+
         compiled = maybe_compile(ar_model, cfg.train.compile, device)
         model = maybe_wrap_ddp(compiled, distributed, device, local_rank)
         optimizer = optimizer_for(ar_model, cfg.train.learning_rate, cfg.train.weight_decay)

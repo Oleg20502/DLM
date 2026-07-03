@@ -1,0 +1,83 @@
+# Autoregressive baseline that reuses the *decoder-decoder* architecture and
+# configuration of the flow model (configs/flow_dd_lin_e2e.yaml), but trains with
+# the next-token cross-entropy objective instead of flow matching.
+#
+# Purpose: isolate the architecture from the flow-matching objective. The model
+# keeps the decoder-decoder encoder + cross-attention generator (with the time
+# embedding / AdaLN kept at a constant t = 0) and the linear TAE embedding /
+# unembedding; only the FM head is swapped for direct next-token prediction. The
+# generator's target stream is seeded with pure Gaussian noise (as if t = 0).
+data:
+  data_path: data/datasets/fineweb10B_sp1024
+  tokenizer_path: data/tokenizers/fineweb_1024_bpe.model
+  vocab_size: 1024
+  seq_len: 1024
+  train_shards: 80
+tae:
+  variant: linear
+  latent_dim: 256
+  hidden_dim: 256
+  num_layers: 2
+  latent_normalize: true
+  sigma_encoder: 0.1
+  noise_regime: noise_augmentation
+  checkpoint_path: null
+flow_model:
+  variant: decoder_decoder
+  latent_dim: 256
+  model_dim: 256
+  num_layers: 10
+  encoder_layers: 5
+  generator_layers: 5
+  num_heads: 8
+  mlp_mult: 4
+  time_dim: 256
+  rope_base: 10000.0
+ar_model:
+  # Use the decoder-decoder architecture (sizes taken from flow_model + tae).
+  variant: decoder_decoder
+train:
+  run_dir: runs
+  iterations: 20000
+  train_batch_tokens: 524288
+  val_batch_tokens: 524288
+  learning_rate: 0.0006
+  weight_decay: 0.01
+  warmup_steps: 200
+  grad_accum_steps: 1
+  log_every: 100
+  val_every: 1000
+  save_every: 1000
+  save_total_limit: 10
+  precision: bf16
+  compile: true
+  seed: 1337
+logging:
+  backends: [jsonl, clearml]
+  project: diffusion-looplm
+  run_name: ar_dd_lin_10m
+  tensorboard_dir: null
+  wandb_entity: null
+  wandb_mode: offline
+mauve:
+  enabled: true
+  num_samples: 2048
+  batch_size: 512
+  prompt_tokens: 32
+  continuation_tokens: 64
+  max_text_length: 256
+  featurize_model_name: gpt2-large
+  device_id: 0
+  seed: 1337
+gen_eval:
+  enabled: true
+  gen_ppl: true
+  ppl_model_name: gpt2-large
+  ppl_batch_size: 512
+  ppl_max_length: 256
+  device_id: 0
+  unigram_entropy: true
+inference:
+  temperature: 1.0
+  max_new_tokens: 64
+  seed: 1337
