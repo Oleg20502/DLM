@@ -11,7 +11,9 @@ from dlm.data import build_validation_token_reader
 from dlm.inference import sample_tokens
 from dlm.tae import TokenAutoencoder
 from dlm.tokenizer import load_sentencepiece
+from dlm.train_common import autocast_context
 from dlm.velocity import VelocityModel
+
 
 # A generation callback receives a batch of prompt token ids ``[B, prompt_tokens]``
 # and a per-batch :class:`InferenceConfig`, and must return the full sequence
@@ -104,9 +106,14 @@ def build_mauve_texts(
     """Generate continuation samples for the flow/diffusion model."""
 
     def generate_fn(prompt_batch: torch.Tensor, sample_cfg: InferenceConfig) -> torch.Tensor:
-        return sample_tokens(tae, model, prompt_batch, sample_cfg, cfg.loss)
+        # Run sampling under the same autocast dtype as training (bf16 on CUDA),
+        # so the eager flow model matches the training numerics and stays fast;
+        # on CPU/fp32 this is a no-op.
+        with autocast_context(device, cfg.train.precision):
+            return sample_tokens(tae, model, prompt_batch, sample_cfg, cfg.loss)
 
     return build_generation_texts(cfg, device, generate_fn)
+
 
 
 def score_mauve(

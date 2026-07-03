@@ -21,8 +21,15 @@ def setup_runtime(cfg: ExperimentConfig) -> tuple[torch.device, bool, int, int, 
     seed_everything(cfg.train.seed)
     distributed, rank, world_size, local_rank = local_rank_from_env()
     if torch.cuda.is_available():
+        # Enable TF32 for fp32 matmuls / cuDNN. On Ampere+ (e.g. H100) this is a
+        # large, essentially free speedup for the fp32 ops that remain outside
+        # the bf16 autocast regions, with negligible accuracy impact.
+        torch.set_float32_matmul_precision("high")
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
         device = torch.device("cuda", local_rank)
         torch.cuda.set_device(device)
+
         if distributed:
             dist.init_process_group(backend="nccl", device_id=device)
     else:
