@@ -360,7 +360,9 @@ def main() -> None:
 
                 metrics.update({"event": "val", "step": step})
                 logger.log(metrics)
-                maybe_log_sample(tae, flow_model, cfg, device, logger, rank)
+                if cfg.train.log_samples:
+                    maybe_log_sample(tae, flow_model, cfg, device, logger, rank)
+
 
             if rank == 0 and cfg.train.save_every > 0 and (step % cfg.train.save_every == 0 or step == cfg.train.iterations - 1):
                 save_limited_checkpoint(

@@ -99,7 +99,12 @@ class TrainConfig:
     grad_accum_steps: int = 1
     log_every: int = 100
     val_every: int = 1000
+    # Whether to sample and log raw generated token ids during validation
+    # (the "event: sample" log lines). Off by default since raw ids are not
+    # very informative; the MAUVE / gen-PPL metrics are the useful signal.
+    log_samples: bool = False
     save_every: int = 1000
+
     save_total_limit: int | None = 1
     precision: str = "bf16"
     compile: bool = False
