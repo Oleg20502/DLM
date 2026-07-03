@@ -25,7 +25,7 @@ flow_model:
   time_dim: 256
   rope_base: 10000.0
 loss:
-  parameterization: velocity
+  parameterization: x0
   reconstruction_weight: 1.0
   latent_ce_weight: 0
   end_to_end: True
@@ -33,7 +33,7 @@ loss:
   # D4: FM target/context latents come from an EMA copy of the encoder (no grad),
   # so the online encoder is shaped only by reconstruction (+ optional latent CE).
   ema_encoder_target: true
-  ema_decay: 0.999
+  ema_decay: 0.99
   # D3 (optional anti-collapse): set vicreg_weight > 0 to enable a VICReg-style
   # variance + covariance regularizer on the online clean latents. ~0.1-1.0 is a
   # reasonable starting range. Disabled by default.
@@ -41,7 +41,6 @@ loss:
   vicreg_var_coeff: 1.0
   vicreg_cov_coeff: 1.0
   vicreg_var_gamma: 1.0
-
 train:
   run_dir: runs
   iterations: 20000
@@ -67,7 +66,7 @@ inference:
 logging:
   backends: [jsonl, clearml]
   project: diffusion-looplm
-  run_name: flow_dd_lin_e2e_10m_na_0.4_lcew_0
+  run_name: flow_dd_lin_e2e_10m_na_0.4_lcew_0_ema_target
   tensorboard_dir: null
   wandb_entity: null
   wandb_mode: offline
