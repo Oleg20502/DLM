@@ -1,0 +1,25 @@
+# Standalone evaluation of a trained Token Autoencoder (TAE).
+#   python -m dlm.eval_tae --config configs/eval_tae.yaml [--checkpoint path.pt]
+# When --checkpoint is omitted the newest runs/<run_dir>/ckpt/tae_step_*.pt is
+# used (falling back to tae.checkpoint_path handling in the loader).
+data:
+  data_path: data/datasets/fineweb10B_sp1024
+  tokenizer_path: data/tokenizers/fineweb_1024_bpe.model
+  vocab_size: 1024
+  seq_len: 1024
+  train_shards: 80
+tae:
+  variant: linear
+  latent_dim: 256
+  hidden_dim: 512
+  num_layers: 2
+  sigma_encoder: 0.0
+  noise_regime: probabilistic
+  checkpoint_path: runs/tae_linear_sp1024/tae.pt
+train:
+  run_dir: runs/tae_linear_sp1024
+  # Only val_batch_tokens / seed / precision are read during evaluation.
+  val_batch_tokens: 524288
+  precision: bf16
+  compile: false
+  seed: 1337

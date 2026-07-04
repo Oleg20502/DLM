@@ -175,6 +175,13 @@ class GenEvalConfig:
     # Unigram (token-level) Shannon entropy of the generated continuations as a
     # cheap diversity estimate. Reported in nats.
     unigram_entropy: bool = True
+    # Dump the generated text continuations (with their reference text) to a
+    # JSONL file for qualitative inspection. Off by default.
+    dump_samples: bool = False
+    # Destination file for the dumped samples. When None the caller derives it
+    # from the run directory (e.g. ``<run_dir>/samples_<prefix>.jsonl``).
+    dump_samples_path: str | None = None
+
 
 
 @dataclass

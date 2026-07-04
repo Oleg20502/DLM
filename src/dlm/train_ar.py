@@ -198,8 +198,11 @@ def main() -> None:
                         cfg,
                         device,
                         rank=rank,
+                        dump_path=run_dir / "samples_ar.jsonl",
+                        step=step,
                     )
                 )
+
                 metrics.update({"event": "val", "step": step})
                 logger.log(metrics)
                 if cfg.train.log_samples:
