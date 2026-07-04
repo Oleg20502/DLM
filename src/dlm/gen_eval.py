@@ -244,12 +244,17 @@ def compute_generation_metrics_ar(
         return {}
 
     from dlm.ar_inference import ar_sample_tokens
+    from dlm.train_common import autocast_context
 
     was_training = model.training
     model.eval()
 
     def generate_fn(prompt_batch: torch.Tensor, sample_cfg: InferenceConfig) -> torch.Tensor:
-        return ar_sample_tokens(model, prompt_batch, sample_cfg)
+        # Run sampling under the same autocast dtype as training (bf16 on CUDA)
+        # for speed/consistency; on CPU/fp32 this is a no-op.
+        with autocast_context(device, cfg.train.precision):
+            return ar_sample_tokens(model, prompt_batch, sample_cfg)
+
 
     try:
         p_text, q_text, q_tokens = build_generation_texts(cfg, device, generate_fn)
