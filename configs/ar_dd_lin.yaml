@@ -19,7 +19,7 @@ tae:
   hidden_dim: 256
   num_layers: 2
   latent_normalize: true
-  sigma_encoder: 0.1
+  sigma_encoder: 0.4
   noise_regime: noise_augmentation
   checkpoint_path: null
 flow_model:
@@ -61,7 +61,7 @@ logging:
   wandb_mode: offline
 mauve:
   enabled: true
-  num_samples: 2048
+  num_samples: 1024
   batch_size: 512
   prompt_tokens: 32
   continuation_tokens: 64
@@ -79,5 +79,5 @@ gen_eval:
   unigram_entropy: true
 inference:
   temperature: 1.0
-  max_new_tokens: 64
+  max_new_tokens: 256
   seed: 1337
