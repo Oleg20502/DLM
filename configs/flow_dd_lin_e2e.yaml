@@ -10,7 +10,7 @@ tae:
   hidden_dim: 256
   num_layers: 2
   latent_normalize: true
-  sigma_encoder: 0.4
+  sigma_encoder: 1.0
   noise_regime: noise_augmentation
   checkpoint_path: null
 flow_model:
@@ -27,7 +27,7 @@ flow_model:
 loss:
   parameterization: x0
   reconstruction_weight: 1.0
-  latent_ce_weight: 0.1
+  latent_ce_weight: 0
   end_to_end: True
   stopgrad_noised_latent: true
   # D4: FM target/context latents come from an EMA copy of the encoder (no grad),
@@ -42,7 +42,7 @@ loss:
   vicreg_cov_coeff: 1.0
   vicreg_var_gamma: 1.0
 train:
-  run_dir: runs
+  runs_dir: runs
   iterations: 20000
   train_batch_tokens: 524288
   val_batch_tokens: 524288
@@ -66,7 +66,7 @@ inference:
 logging:
   backends: [jsonl, clearml]
   project: diffusion-looplm
-  run_name: flow_dd_lin_e2e_10m_na_0.4_lcew_0.1_ema_target_x0
+  run_name: flow_dd_lin_e2e_10m_na_1.0_lcew_0_ema_target_x0
   tensorboard_dir: null
   wandb_entity: null
   wandb_mode: offline

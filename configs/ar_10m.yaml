@@ -15,7 +15,7 @@ ar_model:
   rope_base: 10000.0
   tie_embeddings: true
 train:
-  run_dir: runs
+  runs_dir: runs
   iterations: 20000
   train_batch_tokens: 524288
   val_batch_tokens: 524288
