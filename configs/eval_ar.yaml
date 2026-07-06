@@ -17,7 +17,7 @@ ar_model:
   rope_base: 10000.0
   tie_embeddings: true
 train:
-  run_dir: runs
+  runs_dir: runs
   # Only val_batch_tokens / seed / precision are read during evaluation.
   val_batch_tokens: 524288
   precision: bf16

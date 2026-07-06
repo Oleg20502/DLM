@@ -14,7 +14,7 @@ tae:
   latent_dim: 256
   hidden_dim: 256
   num_layers: 2
-  latent_normalize: true
+  normalize_latent: true
   sigma_encoder: 0.1
   noise_regime: noise_augmentation
   checkpoint_path: null
@@ -38,7 +38,7 @@ loss:
   ema_encoder_target: true
   ema_decay: 0.999
 train:
-  run_dir: runs
+  runs_dir: runs
   # Only val_batch_tokens / seed / precision are read during evaluation.
   val_batch_tokens: 524288
   precision: bf16
