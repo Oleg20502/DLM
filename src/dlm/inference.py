@@ -29,7 +29,14 @@ def integrate_next_latent(
             return pred
         t_last = t[:, -1:]
         x0 = prediction_to_x0(pred, x_curr, t_last, loss_cfg.parameterization)
+        if cfg.x0_velocity_scale:
+            # Mathematically-correct FM velocity: v = (x0 - x_t) / (1 - t).
+            # The denominator is singular as t->1 (and midpoint/rk4 evaluate at
+            # exactly t=1.0), so clamp it away from zero.
+            denom = (1.0 - t_last).clamp_min(cfg.x0_velocity_eps).unsqueeze(-1)
+            return (x0 - x_curr) / denom
         return x0 - x_curr
+
 
     steps = max(cfg.ode_steps, 1)
     dt = 1.0 / steps

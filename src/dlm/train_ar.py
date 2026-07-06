@@ -105,10 +105,13 @@ def maybe_log_sample(model, cfg, device, logger, rank):
     was_training = model.training
     model.eval()
     try:
-        ids = ar_sample_tokens(model, prompt, cfg.inference)
+        # Match the training autocast dtype (bf16 on CUDA); no-op on CPU/fp32.
+        with autocast_context(device, cfg.train.precision):
+            ids = ar_sample_tokens(model, prompt, cfg.inference)
         logger.log({"event": "sample", "token_ids": ids[0].detach().cpu().tolist()})
     finally:
         model.train(was_training)
+
 
 
 def main() -> None:
@@ -184,17 +187,27 @@ def main() -> None:
                 )
             if cfg.train.val_every > 0 and (step % cfg.train.val_every == 0 or step == cfg.train.iterations - 1):
                 metrics = evaluate(model, cfg, device, luts, distributed, rank, world_size)
+                # Generation is autoregressive (growing sequence length, no grad)
+                # so it must NOT go through the torch.compile'd graph: the changing
+                # shapes plus the autocast state flip vs. training would blow past
+                # torch._dynamo's recompile limit. Use the eager `ar_model`, which
+                # shares weights with the compiled/DDP module.
                 metrics.update(
                     compute_generation_metrics_ar(
-                        model.module if hasattr(model, "module") else model,
+                        ar_model,
                         cfg,
                         device,
                         rank=rank,
+                        dump_path=run_dir / "samples_ar.jsonl",
+                        step=step,
                     )
                 )
+
                 metrics.update({"event": "val", "step": step})
                 logger.log(metrics)
-                maybe_log_sample(model.module if hasattr(model, "module") else model, cfg, device, logger, rank)
+                if cfg.train.log_samples:
+                    maybe_log_sample(ar_model, cfg, device, logger, rank)
+
             if rank == 0 and cfg.train.save_every > 0 and (step % cfg.train.save_every == 0 or step == cfg.train.iterations - 1):
                 save_limited_checkpoint(
                     {

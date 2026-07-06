@@ -20,12 +20,15 @@ the autoregressive baseline report identical metric keys.
 
 from __future__ import annotations
 
+import json
 import math
 import warnings
 from collections import Counter
+from pathlib import Path
 from typing import Iterable
 
 import torch
+
 
 from dlm.config import ExperimentConfig, InferenceConfig
 from dlm.mauve_eval import build_generation_texts, build_mauve_texts, score_mauve
@@ -152,6 +155,62 @@ def reference_lm_perplexity(
     }
 
 
+def dump_generation_samples(
+    path: str | Path,
+    p_text: list[str],
+    q_text: list[str],
+    q_tokens: list[list[int]],
+    *,
+    step: int | None = None,
+) -> Path:
+    """Write generated continuations (and their reference text) to a JSONL file.
+
+    Each line is a JSON object with the fields ``index``, ``reference`` (the
+    reference/human text used for MAUVE), ``generated`` (the model continuation),
+    ``num_tokens`` (length of the generated continuation in tokens) and,
+    optionally, ``step``. The parent directory is created if needed.
+    """
+    dest = Path(path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    n = max(len(p_text), len(q_text), len(q_tokens))
+    with dest.open("w", encoding="utf-8") as f:
+        for i in range(n):
+            tokens = q_tokens[i] if i < len(q_tokens) else []
+            record: dict[str, object] = {
+                "index": i,
+                "reference": p_text[i] if i < len(p_text) else None,
+                "generated": q_text[i] if i < len(q_text) else None,
+                "num_tokens": len(tokens),
+            }
+            if step is not None:
+                record["step"] = int(step)
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    return dest
+
+
+def _maybe_dump_samples(
+    cfg: ExperimentConfig,
+    p_text: list[str],
+    q_text: list[str],
+    q_tokens: list[list[int]],
+    dump_path: str | Path | None,
+    step: int | None,
+) -> None:
+    if not cfg.gen_eval.dump_samples:
+        return
+    path = cfg.gen_eval.dump_samples_path or dump_path
+    if path is None:
+        warnings.warn(
+            "gen_eval.dump_samples is enabled but no dump path is available "
+            "(set gen_eval.dump_samples_path or pass dump_path); skipping."
+        )
+        return
+    try:
+        dump_generation_samples(path, p_text, q_text, q_tokens, step=step)
+    except Exception as exc:  # pragma: no cover - runtime safety
+        warnings.warn(f"Failed to dump generation samples to {path}: {exc}")
+
+
 def score_generation_texts(
     p_text: list[str],
     q_text: list[str],
@@ -159,6 +218,7 @@ def score_generation_texts(
     cfg: ExperimentConfig,
     device: torch.device,
 ) -> dict[str, float | int | None]:
+
     """Compute all enabled generation-quality metrics from generated texts.
 
     Model-agnostic: shared by the flow/diffusion model and the AR baseline so
@@ -194,6 +254,8 @@ def compute_generation_metrics(
     device: torch.device,
     *,
     rank: int,
+    dump_path: str | Path | None = None,
+    step: int | None = None,
 ) -> dict[str, float | int | None]:
     """Generate continuations once and compute all generation-quality metrics
     for the flow/diffusion model.
@@ -201,6 +263,10 @@ def compute_generation_metrics(
     Combines MAUVE (if ``cfg.mauve.enabled``) with the Gen. PPL and unigram
     entropy metrics (if ``cfg.gen_eval.enabled``). Generation only runs on rank 0
     and only when at least one of the metric groups is enabled.
+
+    When ``cfg.gen_eval.dump_samples`` is set, the generated continuations are
+    written to ``cfg.gen_eval.dump_samples_path`` (or ``dump_path`` if that is
+    None) as JSONL.
     """
     if rank != 0:
         return {}
@@ -220,6 +286,7 @@ def compute_generation_metrics(
         return {}
 
     try:
+        _maybe_dump_samples(cfg, p_text, q_text, q_tokens, dump_path, step)
         return score_generation_texts(p_text, q_text, q_tokens, cfg, device)
     finally:
         tae.train(was_tae_training)
@@ -232,6 +299,8 @@ def compute_generation_metrics_ar(
     device: torch.device,
     *,
     rank: int,
+    dump_path: str | Path | None = None,
+    step: int | None = None,
 ) -> dict[str, float | int | None]:
     """Generation-quality metrics for the standard autoregressive baseline.
 
@@ -244,12 +313,17 @@ def compute_generation_metrics_ar(
         return {}
 
     from dlm.ar_inference import ar_sample_tokens
+    from dlm.train_common import autocast_context
 
     was_training = model.training
     model.eval()
 
     def generate_fn(prompt_batch: torch.Tensor, sample_cfg: InferenceConfig) -> torch.Tensor:
-        return ar_sample_tokens(model, prompt_batch, sample_cfg)
+        # Run sampling under the same autocast dtype as training (bf16 on CUDA)
+        # for speed/consistency; on CPU/fp32 this is a no-op.
+        with autocast_context(device, cfg.train.precision):
+            return ar_sample_tokens(model, prompt_batch, sample_cfg)
+
 
     try:
         p_text, q_text, q_tokens = build_generation_texts(cfg, device, generate_fn)
@@ -259,6 +333,9 @@ def compute_generation_metrics_ar(
         return {}
 
     try:
+        _maybe_dump_samples(cfg, p_text, q_text, q_tokens, dump_path, step)
         return score_generation_texts(p_text, q_text, q_tokens, cfg, device)
     finally:
         model.train(was_training)
+
+

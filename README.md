@@ -102,7 +102,44 @@ gen_eval:
   unigram_entropy: true
 ```
 
+## Standalone Evaluation
+
+Once a model is trained, evaluate a saved checkpoint offline (no training loop)
+with the standalone eval scripts. Each reuses the trainer's own `evaluate(...)`
+and reports the same metric keys, then writes them to
+`<run_dir>/eval_<prefix>.json`:
+
+```
+python -m dlm.eval_tae  --config configs/eval_tae.yaml
+python -m dlm.eval_flow --config configs/eval_flow.yaml
+python -m dlm.eval_ar   --config configs/eval_ar.yaml
+```
+
+When `--checkpoint` is omitted the newest `<run_dir>/ckpt/<prefix>_step_*.pt` is
+used; pass `--checkpoint path.pt` to evaluate a specific one, and `--output
+path.json` to override where the metrics are written. The flow eval reports the
+flow-matching MSE, denoising CE/accuracy and (in the end-to-end regime) the TAE
+reconstruction metrics; the flow and AR evals additionally compute MAUVE / Gen.
+PPL / unigram entropy when those are enabled in the config.
+
+### Dumping Generated Samples
+
+To inspect what a model generates, enable sample dumping in the config. The
+generated continuations (and their reference text) are written to a JSONL file,
+one record per line (`index`, `reference`, `generated`, `num_tokens`, and, when
+available, `step`). This is **off by default**:
+
+```yaml
+gen_eval:
+  enabled: true
+  dump_samples: true
+  # Optional; defaults to <run_dir>/samples_<flow|ar>_eval.jsonl (eval scripts)
+  # or <run_dir>/samples_<flow|ar>.jsonl (during training).
+  dump_samples_path: null
+```
+
 ## CPU Smoke Tests
+
 
 ```
 conda run -n torch pytest

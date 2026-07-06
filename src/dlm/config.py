@@ -175,6 +175,13 @@ class GenEvalConfig:
     # Unigram (token-level) Shannon entropy of the generated continuations as a
     # cheap diversity estimate. Reported in nats.
     unigram_entropy: bool = True
+    # Dump the generated text continuations (with their reference text) to a
+    # JSONL file for qualitative inspection. Off by default.
+    dump_samples: bool = False
+    # Destination file for the dumped samples. When None the caller derives it
+    # from the run directory (e.g. ``<run_dir>/samples_<prefix>.jsonl``).
+    dump_samples_path: str | None = None
+
 
 
 @dataclass
@@ -184,6 +191,16 @@ class InferenceConfig:
     temperature: float = 1.0
     max_new_tokens: int = 64
     seed: int = 1337
+    # When using an x0 (or noise) parameterization the sampler steps along
+    # ``x0_pred - x_curr`` (a bounded DDIM-style "step toward predicted x0").
+    # Set this True to instead use the mathematically-correct flow-matching
+    # velocity ``(x0_pred - x_curr) / (1 - t)``. The ``1 - t`` denominator is
+    # singular as t->1 (and midpoint/rk4 evaluate at exactly t=1.0), so it is
+    # clamped by ``x0_velocity_eps`` below. Only affects x0/noise
+    # parameterizations; the velocity parameterization is unaffected.
+    x0_velocity_scale: bool = False
+    x0_velocity_eps: float = 1e-3
+
 
 
 

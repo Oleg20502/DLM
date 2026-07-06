@@ -9,7 +9,7 @@ tae:
   latent_dim: 256
   hidden_dim: 256
   num_layers: 2
-  latent_normalize: true
+  normalize_latent: true
   sigma_encoder: 1.0
   noise_regime: noise_augmentation
   checkpoint_path: null
@@ -41,6 +41,8 @@ loss:
   vicreg_var_coeff: 1.0
   vicreg_cov_coeff: 1.0
   vicreg_var_gamma: 1.0
+
+
 train:
   runs_dir: runs
   iterations: 20000
@@ -66,13 +68,13 @@ inference:
 logging:
   backends: [jsonl, clearml]
   project: diffusion-looplm
-  run_name: flow_dd_lin_e2e_10m_na_1.0_lcew_0_ema_target_x0
+  run_name: flow_dd_lin_e2e_10m_na_0.4_lcew_0_ema_target_x0
   tensorboard_dir: null
   wandb_entity: null
   wandb_mode: offline
 mauve:
   enabled: true
-  num_samples: 1024
+  num_samples: 2048
   batch_size: 512
   prompt_tokens: 32
   continuation_tokens: 64
@@ -91,4 +93,5 @@ gen_eval:
   device_id: 0
   # Unigram entropy of the generated tokens as a diversity estimate (nats).
   unigram_entropy: true
+
 

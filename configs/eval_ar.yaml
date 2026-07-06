@@ -1,0 +1,51 @@
+# Standalone evaluation of a trained autoregressive transformer baseline.
+#   python -m dlm.eval_ar --config configs/eval_ar.yaml [--checkpoint path.pt]
+# When --checkpoint is omitted the newest runs/<run_dir>/ckpt/ar_step_*.pt is
+# used. Mirrors ar_10m.yaml with the generation-quality metrics enabled.
+data:
+  data_path: data/datasets/fineweb10B_sp1024
+  tokenizer_path: data/tokenizers/fineweb_1024_bpe.model
+  vocab_size: 1024
+  seq_len: 1024
+  train_shards: 80
+ar_model:
+  variant: transformer
+  model_dim: 256
+  num_layers: 12
+  num_heads: 8
+  mlp_mult: 4
+  rope_base: 10000.0
+  tie_embeddings: true
+train:
+  runs_dir: runs
+  # Only val_batch_tokens / seed / precision are read during evaluation.
+  val_batch_tokens: 524288
+  precision: bf16
+  compile: false
+  seed: 1337
+inference:
+  temperature: 1.0
+  max_new_tokens: 256
+  seed: 1337
+mauve:
+  enabled: true
+  num_samples: 128
+  batch_size: 512
+  prompt_tokens: 32
+  continuation_tokens: 64
+  max_text_length: 256
+  featurize_model_name: gpt2-large
+  device_id: 0
+gen_eval:
+  enabled: true
+  gen_ppl: true
+  ppl_model_name: gpt2-large
+  ppl_batch_size: 512
+  ppl_max_length: 256
+  device_id: -1
+  unigram_entropy: true
+  # Set dump_samples: true to write generated reference/continuation pairs to a
+  # JSONL file (defaults to <run_dir>/samples_ar_eval.jsonl unless
+  # dump_samples_path is set). Disabled by default.
+  dump_samples: false
+  dump_samples_path: null
