@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass, field, fields, is_dataclass
+from difflib import get_close_matches
 from pathlib import Path
 from typing import Any, TypeVar, get_args, get_origin, get_type_hints
 
@@ -112,6 +113,12 @@ class TrainConfig:
     grad_accum_steps: int = 1
     log_every: int = 100
     val_every: int = 1000
+    # Fixed validation-time t probes for flow diagnostics. Empty disables the
+    # extra per-t metrics while leaving the aggregate random-t metrics intact.
+    eval_t_values: list[float] = field(default_factory=lambda: [0.0, 0.25, 0.5, 0.75])
+    # When None, preserve the historical behavior: only report TAE
+    # reconstruction metrics during end-to-end flow training.
+    eval_tae: bool | None = None
     # Whether to sample and log raw generated token ids during validation
     # (the "event: sample" log lines). Off by default since raw ids are not
     # very informative; the MAUVE / gen-PPL metrics are the useful signal.
@@ -200,6 +207,13 @@ class InferenceConfig:
     # parameterizations; the velocity parameterization is unaffected.
     x0_velocity_scale: bool = False
     x0_velocity_eps: float = 1e-3
+    # The TAE is trained with L2-normalized latents (radius sqrt(latent_dim))
+    # when tae.normalize_latent is True, but the ODE-integrated latent can drift
+    # off that sphere. When True, project the integrated latent back onto the
+    # training sphere before decoding (a no-op if the TAE was not trained with
+    # normalized latents).
+    renormalize_latent: bool = True
+
 
 
 
@@ -227,8 +241,35 @@ def _is_optional(tp: Any) -> bool:
     return origin is not None and type(None) in get_args(tp)
 
 
-def _coerce_dataclass(cls: type[T], values: dict[str, Any] | None) -> T:
-    values = values or {}
+def _coerce_dataclass(cls: type[T], values: dict[str, Any] | None, *, path: str = "") -> T:
+    if values is None:
+        values = {}
+    if not isinstance(values, dict):
+        location = path or "config root"
+        raise TypeError(f"{location} must be a mapping, got {type(values).__name__}")
+
+    field_names = {f.name for f in fields(cls)}
+    unknown = sorted(set(values) - field_names)
+    if unknown:
+        details = []
+        for key in unknown:
+            qualified_key = f"{path}.{key}" if path else key
+            reordered_match = next(
+                (
+                    field_name
+                    for field_name in field_names
+                    if sorted(key.split("_")) == sorted(field_name.split("_"))
+                ),
+                None,
+            )
+            match = reordered_match or next(iter(get_close_matches(key, field_names, n=1)), None)
+            if match:
+                qualified_match = f"{path}.{match}" if path else match
+                details.append(f"{qualified_key!r} (did you mean {qualified_match!r}?)")
+            else:
+                details.append(repr(qualified_key))
+        raise ValueError(f"unknown configuration key(s): {', '.join(details)}")
+
     hints = get_type_hints(cls)
     kwargs = {}
     for f in fields(cls):
@@ -236,8 +277,9 @@ def _coerce_dataclass(cls: type[T], values: dict[str, Any] | None) -> T:
             continue
         value = values[f.name]
         target_type = hints.get(f.name)
-        if is_dataclass(target_type) and isinstance(value, dict):
-            kwargs[f.name] = _coerce_dataclass(target_type, value)
+        if is_dataclass(target_type):
+            nested_path = f"{path}.{f.name}" if path else f.name
+            kwargs[f.name] = _coerce_dataclass(target_type, value, path=nested_path)
         elif target_type is not None and _is_optional(target_type) and value is not None:
             inner = next(tp for tp in get_args(target_type) if tp is not type(None))
             kwargs[f.name] = inner(value)
@@ -248,18 +290,7 @@ def _coerce_dataclass(cls: type[T], values: dict[str, Any] | None) -> T:
 
 def load_config(path: str | Path) -> ExperimentConfig:
     raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
-    return ExperimentConfig(
-        data=_coerce_dataclass(DataConfig, raw.get("data")),
-        tae=_coerce_dataclass(TAEConfig, raw.get("tae")),
-        flow_model=_coerce_dataclass(FlowModelConfig, raw.get("flow_model")),
-        ar_model=_coerce_dataclass(ARModelConfig, raw.get("ar_model")),
-        loss=_coerce_dataclass(LossConfig, raw.get("loss")),
-        train=_coerce_dataclass(TrainConfig, raw.get("train")),
-        logging=_coerce_dataclass(LoggingConfig, raw.get("logging")),
-        mauve=_coerce_dataclass(MauveConfig, raw.get("mauve")),
-        gen_eval=_coerce_dataclass(GenEvalConfig, raw.get("gen_eval")),
-        inference=_coerce_dataclass(InferenceConfig, raw.get("inference")),
-    )
+    return _coerce_dataclass(ExperimentConfig, raw)
 
 
 

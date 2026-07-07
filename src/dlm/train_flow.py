@@ -10,7 +10,7 @@ import torch.nn.functional as F
 from dlm.config import add_config_arg, load_config, validate_tae_noise_regime
 from dlm.data import build_loader, finite_validation_pair_batches
 from dlm.inference import sample_tokens
-from dlm.losses import fm_mse_loss, prediction_to_x0, sample_flow_batch, vicreg_loss
+from dlm.losses import flow_targets, fm_mse_loss, prediction_to_x0, sample_flow_batch, vicreg_loss
 
 from dlm.gen_eval import compute_generation_metrics
 from dlm.modules import count_parameters
@@ -52,6 +52,15 @@ def use_vicreg(cfg) -> bool:
     """D3 only has an effect when the online encoder is trainable."""
     return cfg.loss.end_to_end and cfg.loss.vicreg_weight > 0
 
+
+def should_eval_tae(cfg) -> bool:
+    """Whether flow validation should report standalone TAE reconstruction metrics."""
+    return cfg.loss.end_to_end if cfg.train.eval_tae is None else bool(cfg.train.eval_tae)
+
+
+def fixed_t_metric_suffix(t_value: float) -> str:
+    text = f"{float(t_value):.4f}".rstrip("0").rstrip(".")
+    return "t" + text.replace(".", "")
 
 
 @torch.no_grad()
@@ -124,8 +133,10 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_t
     if ema_tae is not None:
         ema_tae.eval()
     model.eval()
-    eval_tae = cfg.loss.end_to_end
+    eval_tae = should_eval_tae(cfg)
+    eval_t_values = [float(t_value) for t_value in cfg.train.eval_t_values]
     totals = torch.zeros(8, device=device, dtype=torch.float64)
+    profile_totals = torch.zeros((len(eval_t_values), 9), device=device, dtype=torch.float64)
     with torch.inference_mode():
 
         for prev_ids, input_ids in finite_validation_pair_batches(
@@ -162,6 +173,39 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_t
                 else:
                     rec_sum = torch.zeros((), device=device)
                     rec_correct = torch.zeros((), device=device)
+
+                for i, t_value in enumerate(eval_t_values):
+                    fixed_t = torch.full(latents.shape[:2], t_value, device=device, dtype=latents.dtype)
+                    fixed_eps = torch.randn_like(latents)
+                    fixed_x_t = fixed_t.unsqueeze(-1) * latents + (1 - fixed_t).unsqueeze(-1) * fixed_eps
+                    fixed_target = flow_targets(latents, fixed_eps, cfg.loss.parameterization)
+                    fixed_pred = model(fixed_x_t, latents, fixed_t)
+                    fixed_x0_pred = prediction_to_x0(fixed_pred, fixed_x_t, fixed_t, cfg.loss.parameterization)
+                    fixed_logits = tae.decode(fixed_x0_pred)
+                    fixed_ce_sum = F.cross_entropy(
+                        fixed_logits.reshape(-1, fixed_logits.size(-1)).float(),
+                        input_ids.reshape(-1),
+                        reduction="sum",
+                    )
+                    fixed_correct = (fixed_logits.argmax(dim=-1) == input_ids).sum()
+
+                    fixed_pred_f = fixed_pred.float()
+                    fixed_target_f = fixed_target.float()
+                    fixed_x0_pred_f = fixed_x0_pred.float()
+                    latents_f = latents.float()
+                    profile_totals[i] += torch.stack(
+                        [
+                            (fixed_pred_f - fixed_target_f).square().sum().double(),
+                            fixed_ce_sum.double(),
+                            fixed_correct.double(),
+                            fixed_x0_pred_f.norm(dim=-1).sum().double(),
+                            (fixed_x0_pred_f - latents_f).square().sum().double(),
+                            F.cosine_similarity(fixed_x0_pred_f, latents_f, dim=-1).sum().double(),
+                            fixed_pred_f.norm(dim=-1).sum().double(),
+                            fixed_target_f.norm(dim=-1).sum().double(),
+                            F.cosine_similarity(fixed_pred_f, fixed_target_f, dim=-1).sum().double(),
+                        ]
+                    )
             fm_sum = (pred.float() - target.float()).square().sum()
             correct = (logits.argmax(dim=-1) == input_ids).sum()
             if luts is not None:
@@ -181,6 +225,8 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_t
                 ]
             )
     totals = sum_across_ranks(totals, distributed)
+    if profile_totals.numel() > 0:
+        profile_totals = sum_across_ranks(profile_totals, distributed)
     fm_sum, fm_count, ce_sum, token_count, correct, byte_count, rec_sum, rec_correct = totals.tolist()
     if token_count <= 0 or fm_count <= 0:
         raise RuntimeError("validation produced no usable tokens")
@@ -206,6 +252,29 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_t
         # TAE reconstruction CE (val_tae_rec) and token accuracy (val_tae_acc).
         metrics["val_tae_rec"] = float(rec)
         metrics["val_tae_acc"] = float(rec_correct / token_count)
+    for i, t_value in enumerate(eval_t_values):
+        suffix = fixed_t_metric_suffix(t_value)
+        (
+            fixed_fm_sum,
+            fixed_ce_sum,
+            fixed_correct,
+            fixed_x0_norm_sum,
+            fixed_x0_mse_sum,
+            fixed_x0_cos_sum,
+            fixed_pred_norm_sum,
+            fixed_target_norm_sum,
+            fixed_pred_target_cos_sum,
+        ) = profile_totals[i].tolist()
+        metrics[f"val_fm_mse_{suffix}"] = float(fixed_fm_sum / fm_count)
+        metrics[f"val_denoise_ce_{suffix}"] = float(fixed_ce_sum / token_count)
+        metrics[f"val_denoise_acc_{suffix}"] = float(fixed_correct / token_count)
+        metrics[f"val_x0_pred_norm_{suffix}"] = float(fixed_x0_norm_sum / token_count)
+        metrics[f"val_x0_pred_norm_ratio_{suffix}"] = float((fixed_x0_norm_sum / token_count) / (cfg.tae.latent_dim**0.5))
+        metrics[f"val_x0_mse_{suffix}"] = float(fixed_x0_mse_sum / fm_count)
+        metrics[f"val_cos_x0_pred_x0_{suffix}"] = float(fixed_x0_cos_sum / token_count)
+        metrics[f"val_pred_norm_{suffix}"] = float(fixed_pred_norm_sum / token_count)
+        metrics[f"val_target_norm_{suffix}"] = float(fixed_target_norm_sum / token_count)
+        metrics[f"val_pred_target_cos_{suffix}"] = float(fixed_pred_target_cos_sum / token_count)
     return metrics
 
 

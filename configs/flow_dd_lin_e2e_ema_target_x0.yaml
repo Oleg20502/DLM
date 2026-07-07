@@ -61,6 +61,7 @@ inference:
   ode_method: midpoint
   ode_steps: 32
   temperature: 1.0
+  renormalize_latent: false
   max_new_tokens: 64
   seed: 1337
 logging:
