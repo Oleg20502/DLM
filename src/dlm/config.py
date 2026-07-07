@@ -113,6 +113,12 @@ class TrainConfig:
     grad_accum_steps: int = 1
     log_every: int = 100
     val_every: int = 1000
+    # Fixed validation-time t probes for flow diagnostics. Empty disables the
+    # extra per-t metrics while leaving the aggregate random-t metrics intact.
+    eval_t_values: list[float] = field(default_factory=lambda: [0.0, 0.25, 0.5, 0.75])
+    # When None, preserve the historical behavior: only report TAE
+    # reconstruction metrics during end-to-end flow training.
+    eval_tae: bool | None = None
     # Whether to sample and log raw generated token ids during validation
     # (the "event: sample" log lines). Off by default since raw ids are not
     # very informative; the MAUVE / gen-PPL metrics are the useful signal.

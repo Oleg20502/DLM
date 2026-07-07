@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 import torch
 
 from dlm.config import ExperimentConfig, FlowModelConfig, TAEConfig
@@ -7,6 +9,7 @@ from dlm.losses import flow_targets, prediction_to_x0, sample_flow_batch
 from dlm.modules import count_parameters
 from dlm.tae import build_tae
 from dlm.tae_noise import reconstruction_sigma
+from dlm.train_flow import evaluate as evaluate_flow
 from dlm.train_flow import flow_latents
 from dlm.velocity import build_velocity_model
 
@@ -208,3 +211,65 @@ def test_sample_flow_batch_shapes():
     assert t.shape == x.shape[:2]
     assert eps.shape == x.shape
     assert target.shape == x.shape
+
+
+def test_flow_evaluate_reports_fixed_t_profile_metrics():
+    cfg = ExperimentConfig()
+    cfg.data.synthetic_tokens = True
+    cfg.data.vocab_size = 16
+    cfg.data.seq_len = 4
+    cfg.tae = TAEConfig(variant="mlp", latent_dim=8, hidden_dim=16, num_layers=2, normalize_latent=True)
+    cfg.flow_model = FlowModelConfig(
+        variant="target_mixing",
+        latent_dim=8,
+        model_dim=16,
+        num_layers=1,
+        num_heads=4,
+        mlp_mult=2,
+        time_dim=16,
+    )
+    cfg.train.val_batch_tokens = 8
+    cfg.train.precision = "fp32"
+    cfg.train.eval_t_values = [0.0, 0.25]
+    cfg.train.eval_tae = True
+
+    tae = build_tae(cfg.tae, cfg.data.vocab_size)
+    model = build_velocity_model(cfg.flow_model)
+    metrics = evaluate_flow(
+        tae,
+        model,
+        cfg,
+        torch.device("cpu"),
+        luts=None,
+        distributed=False,
+        rank=0,
+        world_size=1,
+    )
+
+    expected_keys = [
+        "val_fm_mse_t0",
+        "val_denoise_ce_t0",
+        "val_denoise_acc_t0",
+        "val_x0_pred_norm_t0",
+        "val_x0_pred_norm_ratio_t0",
+        "val_x0_mse_t0",
+        "val_cos_x0_pred_x0_t0",
+        "val_pred_norm_t0",
+        "val_target_norm_t0",
+        "val_pred_target_cos_t0",
+        "val_fm_mse_t025",
+        "val_denoise_ce_t025",
+        "val_denoise_acc_t025",
+        "val_x0_pred_norm_t025",
+        "val_x0_pred_norm_ratio_t025",
+        "val_x0_mse_t025",
+        "val_cos_x0_pred_x0_t025",
+        "val_pred_norm_t025",
+        "val_target_norm_t025",
+        "val_pred_target_cos_t025",
+        "val_tae_rec",
+        "val_tae_acc",
+    ]
+    for key in expected_keys:
+        assert key in metrics
+        assert math.isfinite(metrics[key])
