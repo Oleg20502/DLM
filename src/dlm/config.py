@@ -201,6 +201,13 @@ class InferenceConfig:
     # parameterizations; the velocity parameterization is unaffected.
     x0_velocity_scale: bool = False
     x0_velocity_eps: float = 1e-3
+    # The TAE is trained with L2-normalized latents (radius sqrt(latent_dim))
+    # when tae.normalize_latent is True, but the ODE-integrated latent can drift
+    # off that sphere. When True, project the integrated latent back onto the
+    # training sphere before decoding (a no-op if the TAE was not trained with
+    # normalized latents).
+    renormalize_latent: bool = True
+
 
 
 

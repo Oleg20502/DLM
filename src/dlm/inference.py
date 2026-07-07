@@ -71,7 +71,13 @@ def sample_tokens(
     for _ in range(inference_cfg.max_new_tokens):
         latents = tae.encode(out)
         next_latent = integrate_next_latent(model, latents, inference_cfg, loss_cfg, generator)
+        if inference_cfg.renormalize_latent:
+            # Project the ODE-integrated latent back onto the training sphere
+            # (radius sqrt(latent_dim)); a no-op when the TAE was not trained
+            # with normalized latents.
+            next_latent = tae._maybe_normalize_latents(next_latent)
         logits = tae.decode(next_latent)[:, -1, :]
+
         if inference_cfg.temperature <= 0:
             next_id = logits.argmax(dim=-1, keepdim=True)
         else:
