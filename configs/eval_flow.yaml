@@ -52,7 +52,7 @@ inference:
   seed: 1337
 mauve:
   enabled: true
-  num_samples: 2048
+  num_samples: 4096
   batch_size: 512
   prompt_tokens: 32
   continuation_tokens: 64
