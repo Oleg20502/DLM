@@ -1,19 +1,292 @@
 """CPU-safe tests for the standalone evaluation scripts and helpers.
 
 These avoid loading GPT-2 / running MAUVE (unavailable in the local test env):
-they only exercise checkpoint discovery, metric writing and the generation
-sample-dump plumbing, all of which are pure I/O.
+they only exercise checkpoint discovery, metric writing, the generation
+sample-dump plumbing, and the new slim-eval-config loading path.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 
 import pytest
 
-from dlm.config import ExperimentConfig
-from dlm.eval_common import resolve_checkpoint, write_eval_metrics
+from dlm.config import ExperimentConfig, asdict_shallow
+from dlm.eval_common import (
+    add_eval_args,
+    load_eval_config,
+    resolve_checkpoint,
+    write_eval_metrics,
+)
 from dlm.gen_eval import _maybe_dump_samples, dump_generation_samples
+
+
+# ---------------------------------------------------------------------------
+# load_eval_config tests
+# ---------------------------------------------------------------------------
+
+
+def _make_base_config_dict() -> dict:
+    """Return a dict that mirrors a realistic training config.json."""
+    return {
+        "data": {
+            "data_path": "data/datasets/test",
+            "tokenizer_path": "data/tokenizers/test.model",
+            "vocab_size": 512,
+            "seq_len": 256,
+            "train_shards": 10,
+            "synthetic_tokens": False,
+        },
+        "tae": {
+            "variant": "linear",
+            "latent_dim": 128,
+            "hidden_dim": 256,
+            "num_layers": 2,
+            "num_heads": 4,
+            "mlp_mult": 2,
+            "rope_base": 10000.0,
+            "normalize_latent": False,
+            "sigma_encoder": 0.0,
+            "noise_regime": "probabilistic",
+            "checkpoint_path": "runs/tae_test/tae.pt",
+        },
+        "flow_model": {
+            "variant": "decoder_decoder",
+            "latent_dim": 128,
+            "model_dim": 256,
+            "num_layers": 6,
+            "encoder_layers": 3,
+            "generator_layers": 3,
+            "num_heads": 4,
+            "mlp_mult": 2,
+            "time_dim": 128,
+            "rope_base": 10000.0,
+        },
+        "ar_model": {
+            "variant": "transformer",
+            "model_dim": 256,
+            "num_layers": 6,
+            "num_heads": 4,
+            "mlp_mult": 2,
+            "rope_base": 10000.0,
+            "tie_embeddings": True,
+        },
+        "loss": {
+            "parameterization": "velocity",
+            "reconstruction_weight": 0.0,
+            "latent_ce_weight": 0.0,
+            "end_to_end": False,
+            "stopgrad_noised_latent": True,
+            "ema_encoder_target": False,
+            "ema_decay": 0.999,
+            "vicreg_weight": 0.0,
+            "vicreg_var_coeff": 1.0,
+            "vicreg_cov_coeff": 1.0,
+            "vicreg_var_gamma": 1.0,
+        },
+        "train": {
+            "runs_dir": "runs",
+            "run_dir": "runs/my_test_run",
+            "iterations": 1000,
+            "train_batch_tokens": 65536,
+            "val_batch_tokens": 65536,
+            "learning_rate": 6e-4,
+            "weight_decay": 0.01,
+            "warmup_steps": 100,
+            "grad_accum_steps": 1,
+            "log_every": 100,
+            "val_every": 1000,
+            "eval_t_values": [0.0, 0.25, 0.5, 0.75],
+            "eval_tae": None,
+            "log_samples": False,
+            "save_every": 1000,
+            "save_total_limit": 1,
+            "precision": "bf16",
+            "compile": False,
+            "seed": 1337,
+            "max_wallclock_seconds": 0.0,
+        },
+        "logging": {
+            "backends": ["jsonl"],
+            "project": "test",
+            "run_name": None,
+            "group": None,
+            "tags": [],
+            "tensorboard_dir": None,
+            "wandb_entity": None,
+            "wandb_mode": None,
+            "trackio_space_id": None,
+            "trackio_auto_log_gpu": None,
+        },
+        "mauve": {
+            "enabled": False,
+            "num_samples": 32,
+            "batch_size": 4,
+            "prompt_tokens": 32,
+            "continuation_tokens": 64,
+            "max_text_length": 256,
+            "featurize_model_name": "gpt2-large",
+            "device_id": -1,
+            "seed": 1337,
+        },
+        "gen_eval": {
+            "enabled": False,
+            "gen_ppl": True,
+            "ppl_model_name": "gpt2-large",
+            "ppl_batch_size": 8,
+            "ppl_max_length": 256,
+            "device_id": -1,
+            "unigram_entropy": True,
+            "dump_samples": False,
+            "dump_samples_path": None,
+        },
+        "inference": {
+            "ode_method": "midpoint",
+            "ode_steps": 32,
+            "temperature": 1.0,
+            "max_new_tokens": 64,
+            "seed": 1337,
+            "x0_velocity_scale": False,
+            "x0_velocity_eps": 0.001,
+            "renormalize_latent": True,
+        },
+    }
+
+
+def test_load_eval_config_from_run_dir(tmp_path):
+    """Full path: --run_dir points at a dir with config.json, --config is a
+    slim YAML with only inference overrides."""
+    run_dir = tmp_path / "my_run"
+    run_dir.mkdir()
+    base = _make_base_config_dict()
+    (run_dir / "config.json").write_text(json.dumps(base), encoding="utf-8")
+
+    # A slim eval YAML that only overrides mauve and gen_eval
+    eval_yaml = tmp_path / "eval.yaml"
+    eval_yaml.write_text(
+        "mauve:\n"
+        "  enabled: true\n"
+        "  num_samples: 64\n"
+        "gen_eval:\n"
+        "  enabled: true\n"
+        "  gen_ppl: false\n",
+        encoding="utf-8",
+    )
+
+    args = argparse.Namespace(
+        run_dir=str(run_dir),
+        train_config=None,
+        config=str(eval_yaml),
+        checkpoint=None,
+        output=None,
+    )
+    cfg = load_eval_config(args)
+
+    # Architecture comes from config.json
+    assert cfg.data.vocab_size == 512
+    assert cfg.tae.latent_dim == 128
+    assert cfg.flow_model.variant == "decoder_decoder"
+    assert cfg.flow_model.model_dim == 256
+
+    # run_dir is forced to what the user passed
+    assert cfg.train.run_dir == str(run_dir)
+
+    # Overrides from the slim eval YAML
+    assert cfg.mauve.enabled is True
+    assert cfg.mauve.num_samples == 64
+    assert cfg.gen_eval.enabled is True
+    assert cfg.gen_eval.gen_ppl is False
+
+    # Fields NOT in the eval YAML keep their base values
+    assert cfg.train.val_batch_tokens == 65536
+    assert cfg.train.seed == 1337
+
+
+def test_load_eval_config_from_train_config(tmp_path):
+    """--train_config points at a full training YAML; --config overrides."""
+    train_yaml = tmp_path / "train.yaml"
+    train_yaml.write_text(
+        "data:\n"
+        "  vocab_size: 512\n"
+        "tae:\n"
+        "  variant: linear\n"
+        "  latent_dim: 128\n"
+        "flow_model:\n"
+        "  variant: decoder_decoder\n"
+        "  model_dim: 256\n"
+        "loss:\n"
+        "  end_to_end: false\n"
+        "train:\n"
+        "  run_dir: runs/from_yaml\n"
+        "  seed: 42\n"
+        "  precision: bf16\n"
+        "  val_batch_tokens: 1000\n",
+        encoding="utf-8",
+    )
+
+    eval_yaml = tmp_path / "eval.yaml"
+    eval_yaml.write_text(
+        "train:\n"
+        "  val_batch_tokens: 5000\n",
+        encoding="utf-8",
+    )
+
+    args = argparse.Namespace(
+        run_dir=None,
+        train_config=str(train_yaml),
+        config=str(eval_yaml),
+        checkpoint=None,
+        output=None,
+    )
+    cfg = load_eval_config(args)
+
+    assert cfg.data.vocab_size == 512
+    assert cfg.tae.latent_dim == 128
+    assert cfg.train.seed == 42
+    assert cfg.train.val_batch_tokens == 5000  # overridden
+    # run_dir comes from the training YAML (no --run_dir to override it)
+    assert cfg.train.run_dir == "runs/from_yaml"
+
+
+def test_load_eval_config_missing_run_dir_config_json(tmp_path):
+    """--run_dir exists but has no config.json."""
+    run_dir = tmp_path / "empty_run"
+    run_dir.mkdir()
+
+    eval_yaml = tmp_path / "eval.yaml"
+    eval_yaml.write_text("train:\n  val_batch_tokens: 100\n", encoding="utf-8")
+
+    args = argparse.Namespace(
+        run_dir=str(run_dir),
+        train_config=None,
+        config=str(eval_yaml),
+        checkpoint=None,
+        output=None,
+    )
+    with pytest.raises(FileNotFoundError, match="config.json"):
+        load_eval_config(args)
+
+
+def test_load_eval_config_no_source(tmp_path):
+    """Neither --run_dir nor --train_config provided."""
+    eval_yaml = tmp_path / "eval.yaml"
+    eval_yaml.write_text("train:\n  val_batch_tokens: 100\n", encoding="utf-8")
+
+    args = argparse.Namespace(
+        run_dir=None,
+        train_config=None,
+        config=str(eval_yaml),
+        checkpoint=None,
+        output=None,
+    )
+    with pytest.raises(ValueError, match="--run_dir or --train_config"):
+        load_eval_config(args)
+
+
+# ---------------------------------------------------------------------------
+# existing tests (unchanged)
+# ---------------------------------------------------------------------------
 
 
 def test_dump_generation_samples_writes_jsonl(tmp_path):

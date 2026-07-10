@@ -8,7 +8,7 @@ those are enabled in the config.
 
 Usage::
 
-    python -m dlm.eval_flow --config configs/eval_flow.yaml [--checkpoint path.pt]
+    python -m dlm.eval_flow --run_dir runs/my_run --config configs/eval_flow.yaml [--checkpoint path.pt]
 """
 
 from __future__ import annotations
@@ -18,8 +18,8 @@ from pathlib import Path
 
 import torch
 
-from dlm.config import load_config, validate_tae_noise_regime
-from dlm.eval_common import add_eval_args, resolve_checkpoint, write_eval_metrics
+from dlm.config import validate_tae_noise_regime
+from dlm.eval_common import add_eval_args, load_eval_config, resolve_checkpoint, write_eval_metrics
 from dlm.gen_eval import compute_generation_metrics
 from dlm.tae import build_tae, load_tae_checkpoint
 from dlm.train_common import build_bpb_luts, resolve_run_dir, setup_runtime, teardown_runtime
@@ -58,7 +58,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     add_eval_args(parser)
     args = parser.parse_args()
-    cfg = load_config(args.config)
+    cfg = load_eval_config(args)
     validate_tae_noise_regime(cfg.tae.noise_regime)
     device, distributed, rank, world_size, local_rank = setup_runtime(cfg)
     run_dir = resolve_run_dir(cfg)

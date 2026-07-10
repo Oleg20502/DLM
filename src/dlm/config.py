@@ -293,6 +293,28 @@ def load_config(path: str | Path) -> ExperimentConfig:
     return _coerce_dataclass(ExperimentConfig, raw)
 
 
+def load_config_from_dict(data: dict[str, Any]) -> ExperimentConfig:
+    """Coerce a plain dict (e.g. from a JSON-serialised training config) into
+    an ``ExperimentConfig``.  Useful for reloading the ``config.json`` that the
+    trainer writes at the start of every run."""
+    return _coerce_dataclass(ExperimentConfig, data)
+
+
+def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    """Recursively merge *override* into *base*, returning a new dict.
+
+    Scalar values and lists from *override* replace those in *base* entirely;
+    nested dicts are merged recursively.  Keys present only in *override* are
+    added to the result.
+    """
+    merged = dict(base)
+    for key, value in override.items():
+        if key in merged and isinstance(merged[key], dict) and isinstance(value, dict):
+            merged[key] = deep_merge(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
 
 def asdict_shallow(obj: Any) -> dict[str, Any]:
     if not is_dataclass(obj):

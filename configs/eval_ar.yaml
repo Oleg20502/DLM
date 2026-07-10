@@ -1,32 +1,26 @@
-# Standalone evaluation of a trained autoregressive transformer baseline.
-#   python -m dlm.eval_ar --config configs/eval_ar.yaml [--checkpoint path.pt]
-# When --checkpoint is omitted the newest runs/<run_dir>/ckpt/ar_step_*.pt is
-# used. Mirrors ar_10m.yaml with the generation-quality metrics enabled.
-data:
-  data_path: data/datasets/fineweb10B_sp1024
-  tokenizer_path: data/tokenizers/fineweb_1024_bpe.model
-  vocab_size: 1024
-  seq_len: 1024
-  train_shards: 80
-ar_model:
-  variant: transformer
-  model_dim: 256
-  num_layers: 12
-  num_heads: 8
-  mlp_mult: 4
-  rope_base: 10000.0
-  tie_embeddings: true
+# Slim eval config for autoregressive transformer baseline evaluation.
+#
+# Usage:
+#   python -m dlm.eval_ar --run_dir runs/my_run --config configs/eval_ar.yaml [--checkpoint path.pt]
+#
+# Model architecture and data settings are loaded from <run_dir>/config.json
+# (the training config snapshot).  This file only overrides eval-specific knobs:
+# inference, MAUVE, gen-eval, and train-time validation parameters.
+#
+# When --checkpoint is omitted the newest runs/<run_dir>/ckpt/ar_step_*.pt is used.
+
 train:
-  runs_dir: runs
-  # Only val_batch_tokens / seed / precision are read during evaluation.
+  # Only val_batch_tokens / seed / precision / compile are read during evaluation.
   val_batch_tokens: 524288
   precision: bf16
   compile: false
   seed: 1337
+
 inference:
   temperature: 1.0
   max_new_tokens: 256
   seed: 1337
+
 mauve:
   enabled: true
   num_samples: 128
@@ -36,6 +30,7 @@ mauve:
   max_text_length: 256
   featurize_model_name: gpt2-large
   device_id: 0
+
 gen_eval:
   enabled: true
   gen_ppl: true
