@@ -12,10 +12,10 @@ set -o pipefail
 
 # List configs explicitly
 CONFIGS=(
-  "configs/flow_dd_lin_e2e_ema_target_x0_na_0.yaml"
-  "configs/flow_dd_lin_e2e_ema_target_x0_na_1.yaml"
-  "configs/flow_dd_lin_e2e_ema_target_x0.yaml"
-  "configs/flow_dd_lin_e2e_ema_target_x0_vicreg.yaml"
+  "configs/flow_dd_lin_e2e_ema_target_x0_rw_0.1.yaml"
+  "configs/flow_dd_lin_e2e_ema_target.yaml"
+  "configs/flow_dd_lin_e2e_ema_target_eps.yaml"
+  "configs/flow_dd_lin_e2e_ema_target_x0_na_0.8.yaml"
 )
 
 LOG_DIR="logs/night_runs"

@@ -1,0 +1,95 @@
+data:
+  data_path: data/datasets/fineweb10B_sp1024
+  tokenizer_path: data/tokenizers/fineweb_1024_bpe.model
+  vocab_size: 1024
+  seq_len: 1024
+  train_shards: 80
+tae:
+  variant: linear
+  latent_dim: 256
+  hidden_dim: 256
+  num_layers: 2
+  normalize_latent: true
+  sigma_encoder: 0.8
+  noise_regime: noise_augmentation
+  checkpoint_path: null
+flow_model:
+  variant: decoder_decoder
+  latent_dim: 256
+  model_dim: 256
+  num_layers: 10
+  encoder_layers: 5
+  generator_layers: 5
+  num_heads: 8
+  mlp_mult: 4
+  time_dim: 256
+  rope_base: 10000.0
+loss:
+  parameterization: x0
+  reconstruction_weight: 1.0
+  latent_ce_weight: 0
+  end_to_end: True
+  stopgrad_noised_latent: true
+  # D4: FM target/context latents come from an EMA copy of the encoder (no grad),
+  # so the online encoder is shaped only by reconstruction (+ optional latent CE).
+  ema_encoder_target: true
+  ema_decay: 0.99
+  # D3 (optional anti-collapse): set vicreg_weight > 0 to enable a VICReg-style
+  # variance + covariance regularizer on the online clean latents. ~0.1-1.0 is a
+  # reasonable starting range. Disabled by default.
+  vicreg_weight: 0.0
+  vicreg_var_coeff: 1.0
+  vicreg_cov_coeff: 1.0
+  vicreg_var_gamma: 1.0
+train:
+  runs_dir: runs
+  iterations: 20000
+  train_batch_tokens: 524288
+  val_batch_tokens: 524288
+  learning_rate: 0.0006
+  weight_decay: 0.01
+  warmup_steps: 200
+  grad_accum_steps: 1
+  log_every: 100
+  val_every: 1000
+  save_every: 1000
+  save_total_limit: 10
+  precision: bf16
+  compile: true
+  seed: 1337
+inference:
+  ode_method: midpoint
+  ode_steps: 32
+  temperature: 1.0
+  max_new_tokens: 64
+  seed: 1337
+logging:
+  backends: [jsonl, clearml]
+  project: diffusion-looplm
+  run_name: flow_dd_lin_e2e_10m_na_0.8_lcew_0_ema_target_x0_fix_na
+  tensorboard_dir: null
+  wandb_entity: null
+  wandb_mode: offline
+mauve:
+  enabled: true
+  num_samples: 1024
+  batch_size: 512
+  prompt_tokens: 32
+  continuation_tokens: 64
+  max_text_length: 256
+  featurize_model_name: gpt2-large
+  device_id: 0
+  seed: 1337
+gen_eval:
+  enabled: true
+  # Reference-LM (Generative) perplexity of the generated continuations under
+  # GPT-2 Large.
+  gen_ppl: true
+  ppl_model_name: gpt2-large
+  ppl_batch_size: 512
+  ppl_max_length: 256
+  device_id: 0
+  # Unigram entropy of the generated tokens as a diversity estimate (nats).
+  unigram_entropy: true
+
+

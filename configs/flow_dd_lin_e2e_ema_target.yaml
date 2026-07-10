@@ -10,7 +10,7 @@ tae:
   hidden_dim: 256
   num_layers: 2
   normalize_latent: true
-  sigma_encoder: 0.4
+  sigma_encoder: 0.8
   noise_regime: noise_augmentation
   checkpoint_path: null
 flow_model:
@@ -25,7 +25,7 @@ flow_model:
   time_dim: 256
   rope_base: 10000.0
 loss:
-  parameterization: x0
+  parameterization: velocity
   reconstruction_weight: 1.0
   latent_ce_weight: 0
   end_to_end: True
@@ -66,7 +66,7 @@ inference:
 logging:
   backends: [jsonl, clearml]
   project: diffusion-looplm
-  run_name: flow_dd_lin_e2e_10m_na_1.0_lcew_0_ema_target_x0
+  run_name: flow_dd_lin_e2e_10m_na_0.8_lcew_0_ema_target_vel
   tensorboard_dir: null
   wandb_entity: null
   wandb_mode: offline
