@@ -50,7 +50,10 @@ def ar_step(model, input_ids, target_ids):
 def evaluate(model, cfg, device, luts, distributed, rank, world_size):
     model.eval()
     totals = torch.zeros(4, device=device, dtype=torch.float64)
+    if rank == 0:
+        print("[eval_ar] computing validation metrics...", flush=True)
     with torch.inference_mode():
+        batch_idx = 0
         for prev_ids, target_ids in finite_validation_pair_batches(
             cfg.data,
             global_batch_tokens=cfg.train.val_batch_tokens,
@@ -60,6 +63,9 @@ def evaluate(model, cfg, device, luts, distributed, rank, world_size):
             device=device,
             seed=cfg.train.seed,
         ):
+            if rank == 0:
+                print(f"[eval_ar]   validation batch {batch_idx}", flush=True)
+            batch_idx += 1
             with autocast_context(device, cfg.train.precision):
                 logits = model(prev_ids)
                 ce_sum = F.cross_entropy(

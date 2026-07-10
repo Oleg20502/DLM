@@ -33,7 +33,10 @@ from dlm.train_common import (
 def evaluate(model, cfg, device, luts, distributed, rank, world_size):
     model.eval()
     totals = torch.zeros(4, device=device, dtype=torch.float64)
+    if rank == 0:
+        print("[eval_tae] computing validation metrics...", flush=True)
     with torch.inference_mode():
+        batch_idx = 0
         for prev_ids, input_ids in finite_validation_pair_batches(
             cfg.data,
             global_batch_tokens=cfg.train.val_batch_tokens,
@@ -43,6 +46,9 @@ def evaluate(model, cfg, device, luts, distributed, rank, world_size):
             device=device,
             seed=cfg.train.seed,
         ):
+            if rank == 0:
+                print(f"[eval_tae]   validation batch {batch_idx}", flush=True)
+            batch_idx += 1
             with autocast_context(device, cfg.train.precision):
                 logits = model(input_ids, reconstruction_sigma(cfg, training=False))
                 ce_sum = F.cross_entropy(

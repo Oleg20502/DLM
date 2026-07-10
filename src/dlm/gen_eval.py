@@ -227,13 +227,20 @@ def score_generation_texts(
     """
     metrics: dict[str, float | int | None] = {}
     if cfg.mauve.enabled:
+        print(f"[gen_eval] scoring MAUVE ({len(p_text)} pairs)...", flush=True)
         metrics.update(score_mauve(p_text, q_text, cfg))
     if cfg.gen_eval.enabled:
         if cfg.gen_eval.unigram_entropy:
+            print("[gen_eval] computing unigram entropy...", flush=True)
             entropy, num_tokens, num_unique = unigram_entropy(q_tokens)
             metrics["val_unigram_entropy"] = float(entropy) if num_tokens > 0 else None
             metrics["val_unigram_unique"] = int(num_unique)
         if cfg.gen_eval.gen_ppl:
+            print(
+                f"[gen_eval] computing Gen. PPL via {cfg.gen_eval.ppl_model_name} "
+                f"({len(q_text)} texts)...",
+                flush=True,
+            )
             ppl_device = _resolve_ppl_device(cfg.gen_eval.device_id, device)
             metrics.update(
                 reference_lm_perplexity(
@@ -277,6 +284,7 @@ def compute_generation_metrics(
     was_model_training = model.training
     tae.eval()
     model.eval()
+    print("[gen_eval] generating continuations for flow/diffusion model...", flush=True)
     try:
         p_text, q_text, q_tokens = build_mauve_texts(tae, model, cfg, device)
     except Exception as exc:  # pragma: no cover - runtime safety
@@ -317,6 +325,7 @@ def compute_generation_metrics_ar(
 
     was_training = model.training
     model.eval()
+    print("[gen_eval] generating continuations for AR model...", flush=True)
 
     def generate_fn(prompt_batch: torch.Tensor, sample_cfg: InferenceConfig) -> torch.Tensor:
         # Run sampling under the same autocast dtype as training (bf16 on CUDA)

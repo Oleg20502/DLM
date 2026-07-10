@@ -86,7 +86,13 @@ def build_generation_texts(
         seed=mauve_cfg.seed,
     )
 
+    num_batches = len(prompt_batches)
     for batch_idx, (prompt_batch, ref_batch) in enumerate(zip(prompt_batches, ref_batches, strict=True)):
+        print(
+            f"[gen_eval]   generating batch {batch_idx + 1}/{num_batches} "
+            f"({prompt_batch.shape[0]} samples)...",
+            flush=True,
+        )
         batch_cfg = replace(sample_cfg, seed=mauve_cfg.seed + batch_idx)
         generated = generate_fn(prompt_batch, batch_cfg)
         generated_cont = generated[:, mauve_cfg.prompt_tokens :]

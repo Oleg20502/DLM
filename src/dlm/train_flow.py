@@ -137,8 +137,10 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_t
     eval_t_values = [float(t_value) for t_value in cfg.train.eval_t_values]
     totals = torch.zeros(8, device=device, dtype=torch.float64)
     profile_totals = torch.zeros((len(eval_t_values), 9), device=device, dtype=torch.float64)
+    if rank == 0:
+        print("[eval_flow] computing validation metrics...", flush=True)
     with torch.inference_mode():
-
+        batch_idx = 0
         for prev_ids, input_ids in finite_validation_pair_batches(
             cfg.data,
             global_batch_tokens=cfg.train.val_batch_tokens,
@@ -148,6 +150,9 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_t
             device=device,
             seed=cfg.train.seed,
         ):
+            if rank == 0:
+                print(f"[eval_flow]   validation batch {batch_idx}", flush=True)
+            batch_idx += 1
             with autocast_context(device, cfg.train.precision):
                 latents = flow_latents(ema_tae if ema_tae is not None else tae, input_ids, cfg, training=False)
 
