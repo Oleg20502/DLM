@@ -1,55 +1,28 @@
-# Standalone evaluation of a trained flow / diffusion LM.
-#   python -m dlm.eval_flow --config configs/eval_flow.yaml [--checkpoint path.pt]
-# When --checkpoint is omitted the newest runs/<run_dir>/ckpt/flow_step_*.pt is
-# used. This config mirrors flow_dd_lin_e2e.yaml (end-to-end regime) with the
-# generation-quality metrics enabled.
-data:
-  data_path: data/datasets/fineweb10B_sp1024
-  tokenizer_path: data/tokenizers/fineweb_1024_bpe.model
-  vocab_size: 1024
-  seq_len: 1024
-  train_shards: 80
-tae:
-  variant: linear
-  latent_dim: 256
-  hidden_dim: 256
-  num_layers: 2
-  normalize_latent: true
-  sigma_encoder: 0.1
-  noise_regime: noise_augmentation
-  checkpoint_path: null
-flow_model:
-  variant: decoder_decoder
-  latent_dim: 256
-  model_dim: 256
-  num_layers: 10
-  encoder_layers: 5
-  generator_layers: 5
-  num_heads: 8
-  mlp_mult: 4
-  time_dim: 256
-  rope_base: 10000.0
-loss:
-  parameterization: velocity
-  reconstruction_weight: 1.0
-  latent_ce_weight: 0
-  end_to_end: True
-  stopgrad_noised_latent: true
-  ema_encoder_target: true
-  ema_decay: 0.999
+# Slim eval config for flow / diffusion LM evaluation.
+#
+# Usage:
+#   python -m dlm.eval_flow --run_dir runs/my_run --config configs/eval_flow.yaml [--checkpoint path.pt]
+#
+# Model architecture and data settings are loaded from <run_dir>/config.json
+# (the training config snapshot).  This file only overrides eval-specific knobs:
+# inference, MAUVE, gen-eval, and train-time validation parameters.
+#
+# When --checkpoint is omitted the newest runs/<run_dir>/ckpt/flow_step_*.pt is used.
+
 train:
-  runs_dir: runs
-  # Only val_batch_tokens / seed / precision are read during evaluation.
+  # Only val_batch_tokens / seed / precision / compile are read during evaluation.
   val_batch_tokens: 524288
   precision: bf16
   compile: false
   seed: 1337
+
 inference:
   ode_method: midpoint
   ode_steps: 32
   temperature: 1.0
   max_new_tokens: 64
   seed: 1337
+
 mauve:
   enabled: true
   num_samples: 4096
@@ -60,6 +33,7 @@ mauve:
   featurize_model_name: gpt2-large
   device_id: 0
   seed: 1337
+
 gen_eval:
   enabled: true
   gen_ppl: true

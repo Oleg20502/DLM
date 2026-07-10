@@ -6,15 +6,15 @@ without running any training.
 
 Usage::
 
-    python -m dlm.eval_tae --config configs/eval_tae.yaml [--checkpoint path.pt]
+    python -m dlm.eval_tae --run_dir runs/my_run --config configs/eval_tae.yaml [--checkpoint path.pt]
 """
 
 from __future__ import annotations
 
 import argparse
 
-from dlm.config import load_config, validate_tae_noise_regime
-from dlm.eval_common import add_eval_args, resolve_checkpoint, write_eval_metrics
+from dlm.config import validate_tae_noise_regime
+from dlm.eval_common import add_eval_args, load_eval_config, resolve_checkpoint, write_eval_metrics
 from dlm.tae import build_tae, load_tae_checkpoint
 from dlm.train_common import build_bpb_luts, resolve_run_dir, setup_runtime, teardown_runtime
 from dlm.train_tae import evaluate
@@ -24,7 +24,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     add_eval_args(parser)
     args = parser.parse_args()
-    cfg = load_config(args.config)
+    cfg = load_eval_config(args)
     validate_tae_noise_regime(cfg.tae.noise_regime)
     device, distributed, rank, world_size, local_rank = setup_runtime(cfg)
     run_dir = resolve_run_dir(cfg)

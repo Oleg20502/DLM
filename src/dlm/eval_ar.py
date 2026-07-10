@@ -7,7 +7,7 @@ enabled in the config.
 
 Usage::
 
-    python -m dlm.eval_ar --config configs/eval_ar.yaml [--checkpoint path.pt]
+    python -m dlm.eval_ar --run_dir runs/my_run --config configs/eval_ar.yaml [--checkpoint path.pt]
 """
 
 from __future__ import annotations
@@ -15,8 +15,7 @@ from __future__ import annotations
 import argparse
 
 from dlm.ar_model import build_ar_dd_model, build_ar_model, load_ar_checkpoint
-from dlm.config import load_config
-from dlm.eval_common import add_eval_args, resolve_checkpoint, write_eval_metrics
+from dlm.eval_common import add_eval_args, load_eval_config, resolve_checkpoint, write_eval_metrics
 from dlm.gen_eval import compute_generation_metrics_ar
 from dlm.train_ar import evaluate
 from dlm.train_common import build_bpb_luts, resolve_run_dir, setup_runtime, teardown_runtime
@@ -26,7 +25,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     add_eval_args(parser)
     args = parser.parse_args()
-    cfg = load_config(args.config)
+    cfg = load_eval_config(args)
     device, distributed, rank, world_size, local_rank = setup_runtime(cfg)
     run_dir = resolve_run_dir(cfg)
 
