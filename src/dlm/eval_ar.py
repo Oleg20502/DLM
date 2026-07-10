@@ -31,6 +31,8 @@ def main() -> None:
 
     try:
         ckpt_path = resolve_checkpoint(run_dir, "ar", args.checkpoint)
+        if rank == 0:
+            print(f"[eval_ar] checkpoint: {ckpt_path}", flush=True)
         if cfg.ar_model.variant == "decoder_decoder":
             model = build_ar_dd_model(cfg.flow_model, cfg.tae, cfg.data.vocab_size).to(device)
         elif cfg.ar_model.variant == "transformer":
@@ -42,6 +44,8 @@ def main() -> None:
         luts = build_bpb_luts(cfg, device)
 
         metrics = evaluate(model, cfg, device, luts, distributed, rank, world_size)
+        if rank == 0:
+            print("[eval_ar] validation metrics done, starting generation eval...", flush=True)
         metrics.update(
             compute_generation_metrics_ar(
                 model,

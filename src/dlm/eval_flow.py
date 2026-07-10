@@ -65,6 +65,8 @@ def main() -> None:
 
     try:
         ckpt_path = resolve_checkpoint(run_dir, "flow", args.checkpoint)
+        if rank == 0:
+            print(f"[eval_flow] checkpoint: {ckpt_path}", flush=True)
         tae = build_tae(cfg.tae, cfg.data.vocab_size).to(device)
         flow_model = build_velocity_model(cfg.flow_model).to(device)
         ema_tae = build_tae(cfg.tae, cfg.data.vocab_size).to(device) if use_ema_target(cfg) else None
@@ -77,6 +79,8 @@ def main() -> None:
         metrics = evaluate(
             tae, flow_model, cfg, device, luts, distributed, rank, world_size, ema_tae=ema_tae
         )
+        if rank == 0:
+            print("[eval_flow] validation metrics done, starting generation eval...", flush=True)
         metrics.update(
             compute_generation_metrics(
                 tae,

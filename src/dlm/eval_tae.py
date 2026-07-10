@@ -31,6 +31,8 @@ def main() -> None:
 
     try:
         ckpt_path = resolve_checkpoint(run_dir, "tae", args.checkpoint)
+        if rank == 0:
+            print(f"[eval_tae] checkpoint: {ckpt_path}", flush=True)
         model = build_tae(cfg.tae, cfg.data.vocab_size).to(device)
         load_tae_checkpoint(model, str(ckpt_path), map_location=device)
         luts = build_bpb_luts(cfg, device)
