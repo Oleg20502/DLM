@@ -43,9 +43,13 @@ def main() -> None:
         load_ar_checkpoint(model, str(ckpt_path), map_location=device)
         luts = build_bpb_luts(cfg, device)
 
-        metrics = evaluate(model, cfg, device, luts, distributed, rank, world_size)
-        if rank == 0:
-            print("[eval_ar] validation metrics done, starting generation eval...", flush=True)
+        metrics: dict = {}
+        if args.val_metrics:
+            metrics = evaluate(model, cfg, device, luts, distributed, rank, world_size)
+            if rank == 0:
+                print("[eval_ar] validation metrics done, starting generation eval...", flush=True)
+        elif rank == 0:
+            print("[eval_ar] skipping validation metrics (--val_metrics not set)", flush=True)
         metrics.update(
             compute_generation_metrics_ar(
                 model,

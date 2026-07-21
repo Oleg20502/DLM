@@ -76,11 +76,15 @@ def main() -> None:
             ema_tae.eval()
         luts = build_bpb_luts(cfg, device)
 
-        metrics = evaluate(
-            tae, flow_model, cfg, device, luts, distributed, rank, world_size, ema_tae=ema_tae
-        )
-        if rank == 0:
-            print("[eval_flow] validation metrics done, starting generation eval...", flush=True)
+        metrics: dict = {}
+        if args.val_metrics:
+            metrics = evaluate(
+                tae, flow_model, cfg, device, luts, distributed, rank, world_size, ema_tae=ema_tae
+            )
+            if rank == 0:
+                print("[eval_flow] validation metrics done, starting generation eval...", flush=True)
+        elif rank == 0:
+            print("[eval_flow] skipping validation metrics (--val_metrics not set)", flush=True)
         metrics.update(
             compute_generation_metrics(
                 tae,
