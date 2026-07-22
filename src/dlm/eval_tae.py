@@ -37,7 +37,11 @@ def main() -> None:
         load_tae_checkpoint(model, str(ckpt_path), map_location=device)
         luts = build_bpb_luts(cfg, device)
 
-        metrics = evaluate(model, cfg, device, luts, distributed, rank, world_size)
+        metrics: dict = {}
+        if args.val_metrics:
+            metrics = evaluate(model, cfg, device, luts, distributed, rank, world_size)
+        elif rank == 0:
+            print("[eval_tae] skipping validation metrics (--val_metrics not set)", flush=True)
         if rank == 0:
             metrics["checkpoint"] = str(ckpt_path)
             write_eval_metrics(run_dir, metrics, "tae", output=args.output)

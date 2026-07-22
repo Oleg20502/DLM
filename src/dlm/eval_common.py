@@ -64,6 +64,17 @@ def add_eval_args(parser: argparse.ArgumentParser) -> None:
         ),
     )
     parser.add_argument(
+        "--val_metrics",
+        action="store_true",
+        default=False,
+        help=(
+            "Compute the validation metrics group (flow-matching MSE, denoising "
+            "CE/accuracy, TAE reconstruction, etc.). These require one forward "
+            "pass per batch. Off by default; enable when you want the full "
+            "validation suite alongside the generation-quality metrics."
+        ),
+    )
+    parser.add_argument(
         "--output",
         type=str,
         default=None,
