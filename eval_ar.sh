@@ -7,4 +7,5 @@ OUTPUT="eval_ar.json"
 python -m dlm.eval_ar \
     --run_dir runs/${EXP} \
     --output runs/${EXP}/${OUTPUT} \
-    --config configs/eval_ar.yaml
+    --config configs/eval_ar.yaml \
+    --val_metrics

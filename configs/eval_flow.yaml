@@ -17,9 +17,10 @@ train:
   seed: 1337
 
 inference:
-  ode_method: midpoint
+  ode_method: euler
   ode_steps: 32
-  x0_velocity_scale: True
+  x0_velocity_scale: False
+  renormalize_latent: True
   temperature: 1.0
   max_new_tokens: 256
   seed: 1337
