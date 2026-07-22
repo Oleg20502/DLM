@@ -19,7 +19,7 @@ train:
 inference:
   ode_method: euler
   ode_steps: 32
-  x0_velocity_scale: False
+  x0_velocity_scale: True
   renormalize_latent: True
   temperature: 1.0
   max_new_tokens: 256

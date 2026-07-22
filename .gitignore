@@ -8,6 +8,7 @@ __pycache__/
 
 .vscode
 
+eval_results/
 plots/
 
 *.ipynb
