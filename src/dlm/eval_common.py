@@ -75,6 +75,25 @@ def add_eval_args(parser: argparse.ArgumentParser) -> None:
         ),
     )
     parser.add_argument(
+        "--ode_steps",
+        type=int,
+        default=None,
+        help=(
+            "Override inference.ode_steps (number of ODE integration steps) "
+            "for generation. Useful for NFE sweeps without creating separate "
+            "config files. Only affects flow/diffusion models."
+        ),
+    )
+    parser.add_argument(
+        "--temperature",
+        type=float,
+        default=None,
+        help=(
+            "Override inference.temperature for generation. Useful for "
+            "sweeps without creating separate config files."
+        ),
+    )
+    parser.add_argument(
         "--output",
         type=str,
         default=None,
@@ -83,6 +102,18 @@ def add_eval_args(parser: argparse.ArgumentParser) -> None:
             "<run_dir>/eval_<prefix>.json."
         ),
     )
+
+
+def apply_cli_overrides(cfg: ExperimentConfig, args: argparse.Namespace) -> ExperimentConfig:
+    """Apply CLI overrides (``--ode_steps``, ``--temperature``, ...) to *cfg*
+    in-place.  These take priority over both the training config and the eval
+    YAML, and are reflected in the saved eval config so each sweep run records
+    the exact parameters used."""
+    if getattr(args, "ode_steps", None) is not None:
+        cfg.inference.ode_steps = args.ode_steps
+    if getattr(args, "temperature", None) is not None:
+        cfg.inference.temperature = args.temperature
+    return cfg
 
 
 def load_eval_config(args: argparse.Namespace) -> ExperimentConfig:
@@ -97,6 +128,9 @@ def load_eval_config(args: argparse.Namespace) -> ExperimentConfig:
     The eval overrides are loaded from ``--config`` and deep-merged on top.
     ``train.run_dir`` in the merged config is set to *args.run_dir* when
     provided, so checkpoint auto-discovery and output paths resolve correctly.
+
+    Finally, CLI overrides (``--ode_steps``, ``--temperature``) are applied
+    on top of everything else.
     """
     # --- load base (architecture + data) ---
     if args.run_dir is not None:
@@ -134,6 +168,9 @@ def load_eval_config(args: argparse.Namespace) -> ExperimentConfig:
     # overwritten it if the eval config also set train.run_dir).
     if args.run_dir is not None:
         merged.train.run_dir = str(Path(args.run_dir))
+
+    # --- apply CLI overrides (highest priority) ---
+    apply_cli_overrides(merged, args)
 
     return merged
 

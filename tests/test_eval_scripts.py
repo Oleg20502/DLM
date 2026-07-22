@@ -180,6 +180,9 @@ def test_load_eval_config_from_run_dir(tmp_path):
         config=str(eval_yaml),
         checkpoint=None,
         output=None,
+        val_metrics=False,
+        ode_steps=None,
+        temperature=None,
     )
     cfg = load_eval_config(args)
 
@@ -238,6 +241,9 @@ def test_load_eval_config_from_train_config(tmp_path):
         config=str(eval_yaml),
         checkpoint=None,
         output=None,
+        val_metrics=False,
+        ode_steps=None,
+        temperature=None,
     )
     cfg = load_eval_config(args)
 
@@ -263,6 +269,9 @@ def test_load_eval_config_missing_run_dir_config_json(tmp_path):
         config=str(eval_yaml),
         checkpoint=None,
         output=None,
+        val_metrics=False,
+        ode_steps=None,
+        temperature=None,
     )
     with pytest.raises(FileNotFoundError, match="config.json"):
         load_eval_config(args)
@@ -279,9 +288,65 @@ def test_load_eval_config_no_source(tmp_path):
         config=str(eval_yaml),
         checkpoint=None,
         output=None,
+        val_metrics=False,
+        ode_steps=None,
+        temperature=None,
     )
     with pytest.raises(ValueError, match="--run_dir or --train_config"):
         load_eval_config(args)
+
+
+def test_load_eval_config_ode_steps_override(tmp_path):
+    """--ode_steps CLI override takes priority over config values."""
+    run_dir = tmp_path / "my_run"
+    run_dir.mkdir()
+    base = _make_base_config_dict()
+    (run_dir / "config.json").write_text(json.dumps(base), encoding="utf-8")
+
+    eval_yaml = tmp_path / "eval.yaml"
+    eval_yaml.write_text(
+        "inference:\n"
+        "  ode_steps: 16\n",
+        encoding="utf-8",
+    )
+
+    args = argparse.Namespace(
+        run_dir=str(run_dir),
+        train_config=None,
+        config=str(eval_yaml),
+        checkpoint=None,
+        output=None,
+        val_metrics=False,
+        ode_steps=64,
+        temperature=None,
+    )
+    cfg = load_eval_config(args)
+    # CLI override wins over both config.json (32) and eval YAML (16)
+    assert cfg.inference.ode_steps == 64
+
+
+def test_load_eval_config_temperature_override(tmp_path):
+    """--temperature CLI override takes priority over config values."""
+    run_dir = tmp_path / "my_run"
+    run_dir.mkdir()
+    base = _make_base_config_dict()
+    (run_dir / "config.json").write_text(json.dumps(base), encoding="utf-8")
+
+    eval_yaml = tmp_path / "eval.yaml"
+    eval_yaml.write_text("inference:\n  temperature: 0.5\n", encoding="utf-8")
+
+    args = argparse.Namespace(
+        run_dir=str(run_dir),
+        train_config=None,
+        config=str(eval_yaml),
+        checkpoint=None,
+        output=None,
+        val_metrics=False,
+        ode_steps=None,
+        temperature=0.8,
+    )
+    cfg = load_eval_config(args)
+    assert cfg.inference.temperature == 0.8
 
 
 # ---------------------------------------------------------------------------
