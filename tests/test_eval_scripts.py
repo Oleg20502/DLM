@@ -395,3 +395,22 @@ def test_write_eval_metrics_explicit_output(tmp_path):
     dest = write_eval_metrics(tmp_path, {"a": 1}, "flow", output=str(out))
     assert dest == out
     assert json.loads(out.read_text(encoding="utf-8")) == {"a": 1}
+
+
+def test_write_eval_metrics_saves_config(tmp_path):
+    """When cfg is passed, the merged config is saved alongside metrics."""
+    cfg = ExperimentConfig()
+    cfg.inference.ode_steps = 64
+    dest = write_eval_metrics(tmp_path, {"val_ce": 1.0}, "flow", cfg=cfg)
+    config_dest = tmp_path / "eval_flow_config.json"
+    assert config_dest.is_file()
+    saved = json.loads(config_dest.read_text(encoding="utf-8"))
+    assert saved["inference"]["ode_steps"] == 64
+    assert saved["data"]["vocab_size"] == 1024  # default
+
+
+def test_write_eval_metrics_no_config(tmp_path):
+    """When cfg is not passed, no config file is written."""
+    dest = write_eval_metrics(tmp_path, {"a": 1}, "tae")
+    config_dest = tmp_path / "eval_tae_config.json"
+    assert not config_dest.exists()

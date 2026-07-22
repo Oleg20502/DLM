@@ -174,12 +174,27 @@ def write_eval_metrics(
     prefix: str,
     *,
     output: str | None = None,
+    cfg: ExperimentConfig | None = None,
 ) -> Path:
-    """Write ``metrics`` to a JSON file and print a human-readable summary."""
+    """Write ``metrics`` to a JSON file and print a human-readable summary.
+
+    When *cfg* is provided, the full merged eval config is also saved as
+    ``eval_<prefix>_config.json`` in the same directory, so the exact
+    parameters used for the eval run are recorded alongside the results.
+    """
     dest = Path(output) if output is not None else Path(run_dir) / f"eval_{prefix}.json"
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(json.dumps(metrics, indent=2, sort_keys=True), encoding="utf-8")
     print(f"[eval_{prefix}] metrics written to {dest}", flush=True)
     for key in sorted(metrics):
         print(f"  {key}: {metrics[key]}", flush=True)
+    if cfg is not None:
+        from dlm.config import asdict_shallow
+
+        config_dest = dest.parent / f"eval_{prefix}_config.json"
+        config_dest.write_text(
+            json.dumps(asdict_shallow(cfg), indent=2, sort_keys=True),
+            encoding="utf-8",
+        )
+        print(f"[eval_{prefix}] config written to {config_dest}", flush=True)
     return dest
