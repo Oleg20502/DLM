@@ -6,6 +6,8 @@ __pycache__/
 *.ipynb
 *.env
 
+.vscode
+
 plots/
 
 *.ipynb

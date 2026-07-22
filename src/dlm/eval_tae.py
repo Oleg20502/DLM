@@ -44,7 +44,7 @@ def main() -> None:
             print("[eval_tae] skipping validation metrics (--val_metrics not set)", flush=True)
         if rank == 0:
             metrics["checkpoint"] = str(ckpt_path)
-            write_eval_metrics(run_dir, metrics, "tae", output=args.output)
+            write_eval_metrics(run_dir, metrics, "tae", output=args.output, cfg=cfg)
     finally:
         teardown_runtime(distributed)
 

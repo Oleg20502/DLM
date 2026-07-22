@@ -205,7 +205,7 @@ class InferenceConfig:
     # singular as t->1 (and midpoint/rk4 evaluate at exactly t=1.0), so it is
     # clamped by ``x0_velocity_eps`` below. Only affects x0/noise
     # parameterizations; the velocity parameterization is unaffected.
-    x0_velocity_scale: bool = False
+    x0_velocity_scale: bool = True
     x0_velocity_eps: float = 1e-3
     # The TAE is trained with L2-normalized latents (radius sqrt(latent_dim))
     # when tae.normalize_latent is True, but the ODE-integrated latent can drift

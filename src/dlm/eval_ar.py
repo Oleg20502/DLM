@@ -61,7 +61,7 @@ def main() -> None:
         )
         if rank == 0:
             metrics["checkpoint"] = str(ckpt_path)
-            write_eval_metrics(run_dir, metrics, "ar", output=args.output)
+            write_eval_metrics(run_dir, metrics, "ar", output=args.output, cfg=cfg)
     finally:
         teardown_runtime(distributed)
 
