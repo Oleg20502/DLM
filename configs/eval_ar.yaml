@@ -23,7 +23,7 @@ inference:
 
 mauve:
   enabled: true
-  num_samples: 128
+  num_samples: 4096
   batch_size: 512
   prompt_tokens: 32
   continuation_tokens: 64
@@ -37,7 +37,7 @@ gen_eval:
   ppl_model_name: gpt2-large
   ppl_batch_size: 512
   ppl_max_length: 256
-  device_id: -1
+  device_id: 0
   unigram_entropy: true
   # Set dump_samples: true to write generated reference/continuation pairs to a
   # JSONL file (defaults to <run_dir>/samples_ar_eval.jsonl unless

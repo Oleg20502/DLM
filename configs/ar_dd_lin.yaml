@@ -48,7 +48,7 @@ train:
   log_every: 100
   val_every: 1000
   save_every: 1000
-  save_total_limit: 10
+  save_total_limit: 5
   precision: bf16
   compile: true
   seed: 1337
