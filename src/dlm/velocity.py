@@ -30,7 +30,7 @@ class TargetMixingVelocity(VelocityModel):
         super().__init__()
         self.context_proj = nn.Linear(cfg.latent_dim, cfg.model_dim, bias=False)
         self.target_proj = nn.Linear(cfg.latent_dim, cfg.model_dim, bias=False)
-        self.time = TimeEmbedding(cfg.time_dim)
+        self.time = TimeEmbedding(cfg.time_dim, cfg.time_embedding_scale)
         self.time_to_model = nn.Linear(cfg.time_dim, cfg.model_dim) if cfg.time_dim != cfg.model_dim else nn.Identity()
         self.blocks = nn.ModuleList(
             [
@@ -57,7 +57,7 @@ class DecoderDecoderVelocity(VelocityModel):
         gen_layers = cfg.generator_layers if cfg.generator_layers is not None else max(cfg.num_layers - enc_layers, 1)
         self.context_proj = nn.Linear(cfg.latent_dim, cfg.model_dim, bias=False)
         self.target_proj = nn.Linear(cfg.latent_dim, cfg.model_dim, bias=False)
-        self.time = TimeEmbedding(cfg.time_dim)
+        self.time = TimeEmbedding(cfg.time_dim, cfg.time_embedding_scale)
         self.time_to_model = nn.Linear(cfg.time_dim, cfg.model_dim) if cfg.time_dim != cfg.model_dim else nn.Identity()
         self.encoder = nn.ModuleList(
             [
@@ -159,7 +159,7 @@ class TwoStreamVelocity(VelocityModel):
         super().__init__()
         self.context_proj = nn.Linear(cfg.latent_dim, cfg.model_dim, bias=False)
         self.target_proj = nn.Linear(cfg.latent_dim, cfg.model_dim, bias=False)
-        self.time = TimeEmbedding(cfg.time_dim)
+        self.time = TimeEmbedding(cfg.time_dim, cfg.time_embedding_scale)
         self.time_to_model = nn.Linear(cfg.time_dim, cfg.model_dim) if cfg.time_dim != cfg.model_dim else nn.Identity()
         self.blocks = nn.ModuleList(
             [
@@ -185,7 +185,7 @@ class TwoStreamIndependentVelocity(VelocityModel):
         super().__init__()
         self.context_proj = nn.Linear(cfg.latent_dim, cfg.model_dim, bias=False)
         self.target_proj = nn.Linear(cfg.latent_dim, cfg.model_dim, bias=False)
-        self.time = TimeEmbedding(cfg.time_dim)
+        self.time = TimeEmbedding(cfg.time_dim, cfg.time_embedding_scale)
         self.time_to_model = nn.Linear(cfg.time_dim, cfg.model_dim) if cfg.time_dim != cfg.model_dim else nn.Identity()
         self.blocks = nn.ModuleList(
             [

@@ -6,7 +6,7 @@ import torch
 
 from dlm.config import ExperimentConfig, FlowModelConfig, TAEConfig
 from dlm.losses import flow_targets, prediction_to_x0, sample_flow_batch
-from dlm.modules import count_parameters
+from dlm.modules import TimeEmbedding, count_parameters
 from dlm.tae import build_tae
 from dlm.tae_noise import reconstruction_sigma
 from dlm.train_flow import evaluate as evaluate_flow
@@ -115,6 +115,19 @@ def test_tae_latent_normalization_scales_to_sqrt_dim():
         model = build_tae(cfg, vocab_size=32)
         latents = model.encode(ids)
         assert torch.allclose(latents.norm(dim=-1), expected, atol=1e-5, rtol=1e-5)
+
+
+def test_time_embedding_resolves_normalized_flow_times():
+    embedding = TimeEmbedding(dim=32)
+    t = torch.tensor([[0.0, 0.01, 0.25, 1.0]])
+    features = embedding._fourier_features(t)
+
+    assert features.shape == (1, 4, 32)
+    assert torch.isfinite(features).all()
+    # A 0.01 change in normalized flow time becomes 10 diffusion timesteps.
+    # The old unscaled embedding produced an almost identical feature vector.
+    assert not torch.allclose(features[:, 0], features[:, 1], atol=1e-2, rtol=1e-2)
+    assert (features[:, 0] - features[:, 1]).square().mean().sqrt() > 0.1
 
 
 def test_velocity_variants_shape_and_backward():

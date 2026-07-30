@@ -47,6 +47,10 @@ class FlowModelConfig:
     num_heads: int = 8
     mlp_mult: int = 4
     time_dim: int = 512
+    # Time is sampled in [0, 1]. Scale it to the conventional diffusion
+    # timestep range before applying sinusoidal features; without this, most
+    # Fourier channels are nearly constant over the entire flow trajectory.
+    time_embedding_scale: float = 1000.0
     rope_base: float = 10000.0
 
 

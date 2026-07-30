@@ -99,7 +99,7 @@ class ARDecoderDecoder(nn.Module):
         )
         self.context_proj = nn.Linear(flow_cfg.latent_dim, flow_cfg.model_dim, bias=False)
         self.target_proj = nn.Linear(flow_cfg.latent_dim, flow_cfg.model_dim, bias=False)
-        self.time = TimeEmbedding(flow_cfg.time_dim)
+        self.time = TimeEmbedding(flow_cfg.time_dim, flow_cfg.time_embedding_scale)
         self.time_to_model = (
             nn.Linear(flow_cfg.time_dim, flow_cfg.model_dim)
             if flow_cfg.time_dim != flow_cfg.model_dim

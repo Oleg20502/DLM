@@ -41,28 +41,37 @@ class MLP(nn.Module):
 
 
 class TimeEmbedding(nn.Module):
-    def __init__(self, dim: int):
+    def __init__(self, dim: int, time_scale: float = 1000.0, max_period: float = 10000.0):
         super().__init__()
         self.dim = dim
+        self.time_scale = time_scale
+        self.max_period = max_period
         self.mlp = nn.Sequential(
             nn.Linear(dim, dim),
             nn.SiLU(),
             nn.Linear(dim, dim),
         )
 
-    def forward(self, t: Tensor) -> Tensor:
+    def _fourier_features(self, t: Tensor) -> Tensor:
         if t.ndim == 1:
             t = t[:, None]
         half = self.dim // 2
         freqs = torch.exp(
             torch.arange(half, device=t.device, dtype=torch.float32)
-            * (-math.log(10000.0) / max(half - 1, 1))
+            * (-math.log(self.max_period) / max(half - 1, 1))
         )
-        args = t.float().unsqueeze(-1) * freqs
+        # The flow uses normalized time t in [0, 1], whereas the standard
+        # diffusion sinusoidal basis expects a timestep range around [0, 1000].
+        # Scaling prevents the low-frequency channels from becoming effectively
+        # constant and gives the network useful resolution near the endpoints.
+        args = (t.float() * self.time_scale).unsqueeze(-1) * freqs
         emb = torch.cat([args.sin(), args.cos()], dim=-1)
         if emb.size(-1) < self.dim:
             emb = F.pad(emb, (0, self.dim - emb.size(-1)))
-        return self.mlp(emb.to(dtype=t.dtype))
+        return emb.to(dtype=t.dtype)
+
+    def forward(self, t: Tensor) -> Tensor:
+        return self.mlp(self._fourier_features(t))
 
 
 def _apply_rope_one(x: Tensor, rope_base: float) -> Tensor:
