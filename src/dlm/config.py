@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 from dataclasses import dataclass, field, fields, is_dataclass
 from difflib import get_close_matches
 from pathlib import Path
@@ -83,6 +84,13 @@ class ARModelConfig:
 @dataclass
 class LossConfig:
     parameterization: str = "velocity"
+    # Draw training times as t = u**time_sampling_power for u ~ Uniform(0, 1).
+    # Values > 1 emphasize the high-noise/small-t end of the flow. Validation
+    # continues to use uniform random times for cross-run comparability.
+    time_sampling_power: float = 1.0
+    # For velocity prediction, weight squared error by (1-t)**2. This is
+    # exactly x0-MSE weighting for the linear interpolation path.
+    velocity_loss_weighting: bool = False
     reconstruction_weight: float = 0.0
     latent_ce_weight: float = 0.0
     end_to_end: bool = False
@@ -101,6 +109,10 @@ class LossConfig:
     vicreg_var_coeff: float = 1.0
     vicreg_cov_coeff: float = 1.0
     vicreg_var_gamma: float = 1.0
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.time_sampling_power) or self.time_sampling_power <= 0:
+            raise ValueError("loss.time_sampling_power must be finite and > 0")
 
 
 
@@ -199,6 +211,9 @@ class GenEvalConfig:
 class InferenceConfig:
     ode_method: str = "midpoint"
     ode_steps: int = 32
+    # Integrate on t_i = (i / ode_steps)**time_grid_power. Values > 1
+    # allocate more ODE steps to the high-noise/small-t end of the path.
+    time_grid_power: float = 1.0
     temperature: float = 1.0
     max_new_tokens: int = 64
     seed: int = 1337
@@ -217,6 +232,10 @@ class InferenceConfig:
     # training sphere before decoding (a no-op if the TAE was not trained with
     # normalized latents).
     renormalize_latent: bool = True
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.time_grid_power) or self.time_grid_power <= 0:
+            raise ValueError("inference.time_grid_power must be finite and > 0")
 
 
 

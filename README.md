@@ -216,4 +216,21 @@ pip install -e ".[mauve]"
 - Transformer feed-forward blocks and tokenwise MLP TAE hidden layers use SwiGLU.
 - CE/BPB for the flow model is a teacher-forced proxy from decoded denoised
   latents, not an official autoregressive Parameter Golf score.
+- Flow-time emphasis is configurable without changing the interpolation path:
+
+  ```yaml
+  loss:
+    # Training samples t = u ** rho. Values > 1 emphasize small/high-noise t.
+    time_sampling_power: 2.0
+    # Only affects velocity prediction; applies the x0-equivalent (1-t)^2 loss.
+    velocity_loss_weighting: true
+  inference:
+    # Solver grid t_i = (i / ode_steps) ** rho.
+    time_grid_power: 1.5
+  ```
+
+  Defaults are `1.0`, `false`, and `1.0`, respectively, which preserve uniform
+  training times, unweighted FM MSE, and a uniform ODE grid. Random-time
+  validation remains uniform even when training uses biased time sampling;
+  `val_fm_mse` is raw MSE and `val_fm_objective` is the configured objective.
 - `sentencepiece` is required for real tokenizer/BPB runs.

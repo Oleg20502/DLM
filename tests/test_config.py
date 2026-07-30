@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from dlm.config import deep_merge, load_config, load_config_from_dict
+from dlm.config import InferenceConfig, LossConfig, deep_merge, load_config, load_config_from_dict
 
 
 def test_load_config_from_dict_roundtrip():
@@ -33,6 +33,33 @@ def test_load_config_from_dict_defaults():
     cfg = load_config_from_dict({})
     assert cfg.data.vocab_size == 1024  # default
     assert cfg.tae.variant == "linear"  # default
+
+
+def test_load_flow_time_bias_options():
+    cfg = load_config_from_dict(
+        {
+            "loss": {
+                "time_sampling_power": 2.0,
+                "velocity_loss_weighting": True,
+            },
+            "inference": {"time_grid_power": 1.5},
+        }
+    )
+    assert cfg.loss.time_sampling_power == 2.0
+    assert cfg.loss.velocity_loss_weighting is True
+    assert cfg.inference.time_grid_power == 1.5
+
+
+@pytest.mark.parametrize(
+    ("config_type", "kwargs", "message"),
+    [
+        (LossConfig, {"time_sampling_power": 0.0}, "loss.time_sampling_power"),
+        (InferenceConfig, {"time_grid_power": -1.0}, "inference.time_grid_power"),
+    ],
+)
+def test_flow_time_bias_powers_must_be_positive(config_type, kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        config_type(**kwargs)
 
 
 def test_deep_merge_scalar_override():

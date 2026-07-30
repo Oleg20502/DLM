@@ -4,8 +4,8 @@ import math
 
 import torch
 
-from dlm.config import ExperimentConfig, FlowModelConfig, TAEConfig
-from dlm.losses import flow_targets, prediction_to_x0, sample_flow_batch
+from dlm.config import ExperimentConfig, FlowModelConfig, LossConfig, TAEConfig
+from dlm.losses import fm_mse_loss, flow_targets, prediction_to_x0, sample_flow_batch
 from dlm.modules import TimeEmbedding, count_parameters
 from dlm.tae import build_tae
 from dlm.tae_noise import reconstruction_sigma
@@ -216,14 +216,47 @@ def test_flow_target_parameterizations_roundtrip():
 
 
 def test_sample_flow_batch_shapes():
-    from dlm.config import LossConfig
-
     x = torch.randn(2, 4, 8)
     x_t, t, eps, target = sample_flow_batch(x, LossConfig(parameterization="velocity"))
     assert x_t.shape == x.shape
     assert t.shape == x.shape[:2]
     assert eps.shape == x.shape
     assert target.shape == x.shape
+
+
+def test_power_time_sampling_biases_toward_zero():
+    torch.manual_seed(0)
+    x = torch.zeros(256, 256, 1)
+    cfg = LossConfig(time_sampling_power=2.0)
+
+    _, biased_t, _, _ = sample_flow_batch(x, cfg)
+    _, uniform_t, _, _ = sample_flow_batch(x, cfg, time_sampling_power=1.0)
+
+    # E[u**rho] = 1 / (rho + 1), while validation can explicitly retain
+    # uniform E[u] = 1/2.
+    assert abs(biased_t.mean().item() - 1.0 / 3.0) < 0.01
+    assert abs(uniform_t.mean().item() - 0.5) < 0.01
+
+
+def test_weighted_velocity_loss_equals_x0_mse():
+    torch.manual_seed(0)
+    x0 = torch.randn(2, 4, 8)
+    eps = torch.randn_like(x0)
+    t = torch.rand(2, 4)
+    x_t = t.unsqueeze(-1) * x0 + (1.0 - t).unsqueeze(-1) * eps
+    target_velocity = x0 - eps
+    pred_velocity = torch.randn_like(target_velocity)
+    pred_x0 = prediction_to_x0(pred_velocity, x_t, t, "velocity")
+
+    weighted_velocity_loss = fm_mse_loss(
+        pred_velocity,
+        target_velocity,
+        t=t,
+        velocity_loss_weighting=True,
+    )
+    x0_loss = fm_mse_loss(pred_x0, x0)
+
+    assert torch.allclose(weighted_velocity_loss, x0_loss, atol=1e-6, rtol=1e-6)
 
 
 def test_flow_evaluate_reports_fixed_t_profile_metrics():

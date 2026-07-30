@@ -92,7 +92,14 @@ def flow_step(tae, model, input_ids, cfg, ema_tae=None):
     x_t, t, _, target = sample_flow_batch(latents, cfg.loss)
     pred = model(x_t, latents, t)
 
-    fm_loss = fm_mse_loss(pred, target)
+    raw_fm_mse = fm_mse_loss(pred, target)
+    weight_velocity = cfg.loss.parameterization == "velocity" and cfg.loss.velocity_loss_weighting
+    fm_loss = fm_mse_loss(
+        pred,
+        target,
+        t=t,
+        velocity_loss_weighting=weight_velocity,
+    )
     x0_pred = prediction_to_x0(pred, x_t, t, cfg.loss.parameterization)
     logits = tae.decode(x0_pred)
     ce_loss, acc = cross_entropy_and_accuracy(logits, input_ids)
@@ -118,7 +125,8 @@ def flow_step(tae, model, input_ids, cfg, ema_tae=None):
     else:
         vicreg = torch.zeros_like(loss)
     return loss, {
-        "fm_mse": fm_loss.detach(),
+        "fm_mse": raw_fm_mse.detach(),
+        "fm_objective": fm_loss.detach(),
         "denoise_ce": ce_loss.detach(),
         "denoise_acc": acc.detach(),
         "tae_rec": rec_loss.detach(),
@@ -135,7 +143,7 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_t
     model.eval()
     eval_tae = should_eval_tae(cfg)
     eval_t_values = [float(t_value) for t_value in cfg.train.eval_t_values]
-    totals = torch.zeros(8, device=device, dtype=torch.float64)
+    totals = torch.zeros(9, device=device, dtype=torch.float64)
     profile_totals = torch.zeros((len(eval_t_values), 9), device=device, dtype=torch.float64)
     if rank == 0:
         print("[eval_flow] computing validation metrics...", flush=True)
@@ -156,7 +164,9 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_t
             with autocast_context(device, cfg.train.precision):
                 latents = flow_latents(ema_tae if ema_tae is not None else tae, input_ids, cfg, training=False)
 
-                x_t, t, _, target = sample_flow_batch(latents, cfg.loss)
+                # Training may bias time toward zero; validation remains
+                # uniform so aggregate metrics stay comparable across runs.
+                x_t, t, _, target = sample_flow_batch(latents, cfg.loss, time_sampling_power=1.0)
                 pred = model(x_t, latents, t)
                 x0_pred = prediction_to_x0(pred, x_t, t, cfg.loss.parameterization)
                 logits = tae.decode(x0_pred)
@@ -212,6 +222,16 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_t
                         ]
                     )
             fm_sum = (pred.float() - target.float()).square().sum()
+            weight_velocity = cfg.loss.parameterization == "velocity" and cfg.loss.velocity_loss_weighting
+            fm_objective_sum = (
+                fm_mse_loss(
+                    pred,
+                    target,
+                    t=t,
+                    velocity_loss_weighting=weight_velocity,
+                )
+                * target.numel()
+            )
             correct = (logits.argmax(dim=-1) == input_ids).sum()
             if luts is not None:
                 bytes_sum = token_byte_count(prev_ids.reshape(-1), input_ids.reshape(-1), *luts).sum()
@@ -220,6 +240,7 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_t
             totals += torch.stack(
                 [
                     fm_sum.double(),
+                    fm_objective_sum.double(),
                     torch.tensor(float(target.numel()), device=device, dtype=torch.float64),
                     ce_sum.double(),
                     torch.tensor(float(input_ids.numel()), device=device, dtype=torch.float64),
@@ -232,13 +253,24 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_t
     totals = sum_across_ranks(totals, distributed)
     if profile_totals.numel() > 0:
         profile_totals = sum_across_ranks(profile_totals, distributed)
-    fm_sum, fm_count, ce_sum, token_count, correct, byte_count, rec_sum, rec_correct = totals.tolist()
+    (
+        fm_sum,
+        fm_objective_sum,
+        fm_count,
+        ce_sum,
+        token_count,
+        correct,
+        byte_count,
+        rec_sum,
+        rec_correct,
+    ) = totals.tolist()
     if token_count <= 0 or fm_count <= 0:
         raise RuntimeError("validation produced no usable tokens")
     fm = fm_sum / fm_count
+    fm_objective = fm_objective_sum / fm_count
     ce = ce_sum / token_count
     rec = rec_sum / token_count
-    loss = fm + cfg.loss.latent_ce_weight * ce
+    loss = fm_objective + cfg.loss.latent_ce_weight * ce
     if cfg.loss.end_to_end and cfg.loss.reconstruction_weight > 0:
         loss += cfg.loss.reconstruction_weight * rec
     bpb = ce_sum / torch.log(torch.tensor(2.0)).item() / byte_count if luts is not None and byte_count > 0 else None
@@ -247,6 +279,7 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_t
     metrics = {
         "val_loss": float(loss),
         "val_fm_mse": float(fm),
+        "val_fm_objective": float(fm_objective),
         "val_denoise_ce": float(ce),
         "val_denoise_acc": float(correct / token_count),
         "val_denoise_bpb": bpb,
@@ -363,6 +396,7 @@ def main() -> None:
             total_loss = torch.zeros((), device=device)
             agg = {
                 "fm_mse": torch.zeros((), device=device),
+                "fm_objective": torch.zeros((), device=device),
                 "denoise_ce": torch.zeros((), device=device),
                 "tae_rec": torch.zeros((), device=device),
                 "tae_acc": torch.zeros((), device=device),
@@ -380,6 +414,9 @@ def main() -> None:
 
                 total_loss = total_loss + loss.detach()
                 agg["fm_mse"] = agg["fm_mse"] + metrics["fm_mse"] / cfg.train.grad_accum_steps
+                agg["fm_objective"] = (
+                    agg["fm_objective"] + metrics["fm_objective"] / cfg.train.grad_accum_steps
+                )
                 agg["denoise_ce"] = agg["denoise_ce"] + metrics["denoise_ce"] / cfg.train.grad_accum_steps
                 if cfg.loss.end_to_end:
                     agg["tae_rec"] = agg["tae_rec"] + metrics["tae_rec"] / cfg.train.grad_accum_steps
@@ -398,6 +435,9 @@ def main() -> None:
                     "step": step,
                     "loss": float(sync_scalar(total_loss.detach(), distributed).item()),
                     "fm_mse": float(sync_scalar(agg["fm_mse"].detach(), distributed).item()),
+                    "fm_objective": float(
+                        sync_scalar(agg["fm_objective"].detach(), distributed).item()
+                    ),
                     "denoise_ce": float(sync_scalar(agg["denoise_ce"].detach(), distributed).item()),
                     "lr": lr,
                 }

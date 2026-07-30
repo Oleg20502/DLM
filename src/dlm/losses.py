@@ -28,8 +28,15 @@ def prediction_to_x0(pred: Tensor, x_t: Tensor, t: Tensor, parameterization: str
     raise ValueError(f"unknown parameterization {parameterization!r}")
 
 
-def sample_flow_batch(x: Tensor, cfg: LossConfig) -> tuple[Tensor, Tensor, Tensor, Tensor]:
-    t = torch.rand(x.shape[:2], device=x.device, dtype=x.dtype)
+def sample_flow_batch(
+    x: Tensor,
+    cfg: LossConfig,
+    *,
+    time_sampling_power: float | None = None,
+) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+    """Sample a flow batch, optionally overriding the configured t power."""
+    power = cfg.time_sampling_power if time_sampling_power is None else time_sampling_power
+    t = torch.rand(x.shape[:2], device=x.device, dtype=x.dtype).pow(power)
     eps = torch.randn_like(x)
     clean = x.detach() if cfg.stopgrad_noised_latent else x
     x_t = t.unsqueeze(-1) * clean + (1 - t).unsqueeze(-1) * eps
@@ -37,8 +44,19 @@ def sample_flow_batch(x: Tensor, cfg: LossConfig) -> tuple[Tensor, Tensor, Tenso
     return x_t, t, eps, target
 
 
-def fm_mse_loss(pred: Tensor, target: Tensor) -> Tensor:
-    return F.mse_loss(pred.float(), target.float())
+def fm_mse_loss(
+    pred: Tensor,
+    target: Tensor,
+    *,
+    t: Tensor | None = None,
+    velocity_loss_weighting: bool = False,
+) -> Tensor:
+    squared_error = (pred.float() - target.float()).square()
+    if velocity_loss_weighting:
+        if t is None:
+            raise ValueError("t is required when velocity_loss_weighting is enabled")
+        squared_error = squared_error * (1.0 - t.float()).square().unsqueeze(-1)
+    return squared_error.mean()
 
 
 def vicreg_loss(

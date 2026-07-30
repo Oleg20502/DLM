@@ -9,6 +9,12 @@ from dlm.tae import TokenAutoencoder
 from dlm.velocity import VelocityModel
 
 
+def ode_time_grid(steps: int, power: float = 1.0) -> tuple[float, ...]:
+    """Return t_i=(i/steps)**power, including both flow endpoints."""
+    steps = max(steps, 1)
+    return tuple((i / steps) ** power for i in range(steps + 1))
+
+
 @torch.no_grad()
 def integrate_next_latent(
     model: VelocityModel,
@@ -39,19 +45,21 @@ def integrate_next_latent(
 
 
     steps = max(cfg.ode_steps, 1)
-    dt = 1.0 / steps
+    time_grid = ode_time_grid(steps, cfg.time_grid_power)
     for i in range(steps):
-        t0 = i / steps
+        t0 = time_grid[i]
+        t1 = time_grid[i + 1]
+        dt = t1 - t0
         if cfg.ode_method == "euler":
             x = x + dt * velocity_at(x, t0)
         elif cfg.ode_method == "midpoint":
             k1 = velocity_at(x, t0)
-            x = x + dt * velocity_at(x + 0.5 * dt * k1, min(t0 + 0.5 * dt, 1.0))
+            x = x + dt * velocity_at(x + 0.5 * dt * k1, t0 + 0.5 * dt)
         elif cfg.ode_method == "rk4":
             k1 = velocity_at(x, t0)
-            k2 = velocity_at(x + 0.5 * dt * k1, min(t0 + 0.5 * dt, 1.0))
-            k3 = velocity_at(x + 0.5 * dt * k2, min(t0 + 0.5 * dt, 1.0))
-            k4 = velocity_at(x + dt * k3, min(t0 + dt, 1.0))
+            k2 = velocity_at(x + 0.5 * dt * k1, t0 + 0.5 * dt)
+            k3 = velocity_at(x + 0.5 * dt * k2, t0 + 0.5 * dt)
+            k4 = velocity_at(x + dt * k3, t1)
             x = x + dt * (k1 + 2 * k2 + 2 * k3 + k4) / 6
         else:
             raise ValueError(f"unknown ode_method {cfg.ode_method!r}")
