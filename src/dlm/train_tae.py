@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import sys
 import time
 
 import torch
 import torch.nn.functional as F
+from tqdm.auto import tqdm
 
 from dlm.config import add_config_arg, load_config, validate_tae_noise_regime
 from dlm.data import build_loader, finite_validation_pair_batches
@@ -36,8 +38,7 @@ def evaluate(model, cfg, device, luts, distributed, rank, world_size):
     if rank == 0:
         print("[eval_tae] computing validation metrics...", flush=True)
     with torch.inference_mode():
-        batch_idx = 0
-        for prev_ids, input_ids in finite_validation_pair_batches(
+        validation_batches = finite_validation_pair_batches(
             cfg.data,
             global_batch_tokens=cfg.train.val_batch_tokens,
             seq_len=cfg.data.seq_len,
@@ -45,10 +46,15 @@ def evaluate(model, cfg, device, luts, distributed, rank, world_size):
             world_size=world_size,
             device=device,
             seed=cfg.train.seed,
+        )
+        for prev_ids, input_ids in tqdm(
+            validation_batches,
+            desc="[eval_tae] validation",
+            unit="batch",
+            dynamic_ncols=True,
+            disable=rank != 0 or not sys.stdout.isatty(),
+            file=sys.stdout,
         ):
-            if rank == 0:
-                print(f"[eval_tae]   validation batch {batch_idx}", flush=True)
-            batch_idx += 1
             with autocast_context(device, cfg.train.precision):
                 logits = model(input_ids, reconstruction_sigma(cfg, training=False))
                 ce_sum = F.cross_entropy(

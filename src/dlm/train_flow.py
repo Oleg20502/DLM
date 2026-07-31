@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import argparse
+import sys
 import time
 from pathlib import Path
 
 import torch
 import torch.nn.functional as F
+from tqdm.auto import tqdm
 
 from dlm.config import add_config_arg, load_config, validate_tae_noise_regime
 from dlm.data import build_loader, finite_validation_pair_batches
@@ -148,8 +150,7 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_t
     if rank == 0:
         print("[eval_flow] computing validation metrics...", flush=True)
     with torch.inference_mode():
-        batch_idx = 0
-        for prev_ids, input_ids in finite_validation_pair_batches(
+        validation_batches = finite_validation_pair_batches(
             cfg.data,
             global_batch_tokens=cfg.train.val_batch_tokens,
             seq_len=cfg.data.seq_len,
@@ -157,10 +158,15 @@ def evaluate(tae, model, cfg, device, luts, distributed, rank, world_size, ema_t
             world_size=world_size,
             device=device,
             seed=cfg.train.seed,
+        )
+        for prev_ids, input_ids in tqdm(
+            validation_batches,
+            desc="[eval_flow] validation",
+            unit="batch",
+            dynamic_ncols=True,
+            disable=rank != 0 or not sys.stdout.isatty(),
+            file=sys.stdout,
         ):
-            if rank == 0:
-                print(f"[eval_flow]   validation batch {batch_idx}", flush=True)
-            batch_idx += 1
             with autocast_context(device, cfg.train.precision):
                 latents = flow_latents(ema_tae if ema_tae is not None else tae, input_ids, cfg, training=False)
 

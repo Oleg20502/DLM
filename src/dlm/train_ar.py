@@ -10,10 +10,12 @@ approaches can be compared directly.
 from __future__ import annotations
 
 import argparse
+import sys
 import time
 
 import torch
 import torch.nn.functional as F
+from tqdm.auto import tqdm
 
 from dlm.ar_model import build_ar_dd_model, build_ar_model
 from dlm.ar_inference import ar_sample_tokens
@@ -53,8 +55,7 @@ def evaluate(model, cfg, device, luts, distributed, rank, world_size):
     if rank == 0:
         print("[eval_ar] computing validation metrics...", flush=True)
     with torch.inference_mode():
-        batch_idx = 0
-        for prev_ids, target_ids in finite_validation_pair_batches(
+        validation_batches = finite_validation_pair_batches(
             cfg.data,
             global_batch_tokens=cfg.train.val_batch_tokens,
             seq_len=cfg.data.seq_len,
@@ -62,10 +63,15 @@ def evaluate(model, cfg, device, luts, distributed, rank, world_size):
             world_size=world_size,
             device=device,
             seed=cfg.train.seed,
+        )
+        for prev_ids, target_ids in tqdm(
+            validation_batches,
+            desc="[eval_ar] validation",
+            unit="batch",
+            dynamic_ncols=True,
+            disable=rank != 0 or not sys.stdout.isatty(),
+            file=sys.stdout,
         ):
-            if rank == 0:
-                print(f"[eval_ar]   validation batch {batch_idx}", flush=True)
-            batch_idx += 1
             with autocast_context(device, cfg.train.precision):
                 logits = model(prev_ids)
                 ce_sum = F.cross_entropy(

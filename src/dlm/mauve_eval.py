@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import sys
 import warnings
 from dataclasses import replace
 from typing import Any, Callable
 
 import torch
+from tqdm.auto import tqdm
 
 from dlm.config import ExperimentConfig, InferenceConfig
 from dlm.data import build_validation_token_reader
@@ -87,12 +89,18 @@ def build_generation_texts(
     )
 
     num_batches = len(prompt_batches)
-    for batch_idx, (prompt_batch, ref_batch) in enumerate(zip(prompt_batches, ref_batches, strict=True)):
-        print(
-            f"[gen_eval]   generating batch {batch_idx + 1}/{num_batches} "
-            f"({prompt_batch.shape[0]} samples)...",
-            flush=True,
+    batches = zip(prompt_batches, ref_batches, strict=True)
+    for batch_idx, (prompt_batch, ref_batch) in enumerate(
+        tqdm(
+            batches,
+            total=num_batches,
+            desc="[gen_eval] generating",
+            unit="batch",
+            dynamic_ncols=True,
+            disable=not sys.stdout.isatty(),
+            file=sys.stdout,
         )
+    ):
         batch_cfg = replace(sample_cfg, seed=mauve_cfg.seed + batch_idx)
         generated = generate_fn(prompt_batch, batch_cfg)
         generated_cont = generated[:, mauve_cfg.prompt_tokens :]
