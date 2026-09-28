@@ -9,6 +9,9 @@
 #
 # When --checkpoint is omitted the newest runs/<run_dir>/ckpt/flow_step_*.pt is used.
 
+#flow_model:
+#  time_embedding_scale: 1.0
+
 train:
   # Only val_batch_tokens / seed / precision / compile are read during evaluation.
   val_batch_tokens: 524288
@@ -19,8 +22,7 @@ train:
 inference:
   ode_method: euler
   ode_steps: 32
-  # t_i = (i / ode_steps) ** time_grid_power; >1 emphasizes small t.
-  time_grid_power: 1.0
+  time_grid_power: 3
   x0_velocity_scale: True
   renormalize_latent: True
   temperature: 1.0

@@ -12,13 +12,15 @@ set -o pipefail
 
 # List configs explicitly
 CONFIGS=(
-  "configs/flow_dd_lin_e2e_ema_target_x0_rw_0.1.yaml"
-  "configs/flow_dd_lin_e2e_ema_target.yaml"
-  "configs/flow_dd_lin_e2e_ema_target_eps.yaml"
-  "configs/flow_dd_lin_e2e_ema_target_x0_na_0.8.yaml"
+  # "configs/flow_dd_lin_e2e_ema_target_x0_rw_0.1.yaml"
+  # "configs/flow_dd_lin_e2e_ema_target.yaml"
+  # "configs/flow_dd_lin_e2e_ema_target_eps.yaml"
+  # "configs/flow_dd_lin_e2e_ema_target_x0_na_0.8.yaml"
+  "configs/flow_dd_lin_e2e_x0_na_0.4_tsp_2.yaml"
+  "configs/flow_dd_lin_e2e_vel_weighted_na_0.4.yaml"
 )
 
-LOG_DIR="logs/night_runs"
+LOG_DIR="logs/night_runs_2"
 mkdir -p "$LOG_DIR"
 
 FAILED=0
